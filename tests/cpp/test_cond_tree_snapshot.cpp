@@ -1,25 +1,23 @@
+/// @file test_cond_tree_snapshot.cpp
+
 // Check condensed-tree extraction and full HDBSCAN against fixed snapshots.
 // Regenerate with --dump into cond_tree_snapshot.inc (@@COND and @@HDBSCAN).
 // Synthetic normal-distribution fixtures are enabled only for libstdc++.
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <string>
 #include <vector>
 
+#include "cond_tree_snapshot.inc"
 #include "mixdex/algorithms/hdbscan/cond_tree.hpp"
 #include "mixdex/algorithms/hdbscan/hdbscan.hpp"
 #include "mixdex/synthetic/synthetic.hpp"
 #include "mixdex/utils/graph.hpp"
-
-#ifdef _OPENMP
-#include <omp.h>
-#endif
-
-#include "cond_tree_snapshot.inc"
+#include "test_check.hpp"
+#include "test_threads.hpp"
 
 using namespace mixdex;
 
@@ -27,12 +25,18 @@ namespace {
 
 bool edge_order(const Edge& a, const Edge& b) {
     if (a.w != b.w)
+    {
         return a.w > b.w;
+    }
     bool a_self = (a.u == a.v), b_self = (b.u == b.v);
     if (a_self != b_self)
+    {
         return b_self;
+    }
     if (a.u != b.u)
+    {
         return a.u < b.u;
+    }
     return a.v < b.v;
 }
 
@@ -68,18 +72,29 @@ void run_scenario(std::string& out,
     append(out, "=== %s ===\n", name);
     append(out, "n_rows=%zu next_cl=%d\n", rows.size(), next_cl);
     for (const auto& r : rows)
+    {
         append(out,
                "row parent=%d child=%d lambda=%.10f size=%d\n",
                r.parent_cl,
                r.child_cl,
                r.lambda,
                r.child_cl_size);
+    }
     out += "lambda_birth:";
-    for (double lb : lambda_birth) append(out, " %.10f", lb);
+    for (double lb : lambda_birth)
+    {
+        append(out, " %.10f", lb);
+    }
     out += "\nlabels:";
-    for (int l : labels) append(out, " %d", l);
+    for (int l : labels)
+    {
+        append(out, " %d", l);
+    }
     out += "\nstabilities:";
-    for (double s : stabilities) append(out, " %.10f", s);
+    for (double s : stabilities)
+    {
+        append(out, " %.10f", s);
+    }
     out += "\n\n";
 }
 
@@ -109,10 +124,16 @@ std::string cond_tree_text() {
         std::mt19937 rng(7);  // mt19937 is portable; distribution sampling is not.
         std::vector<Edge> edges;
         std::vector<int> nodes(n);
-        for (int i = 0; i < n; ++i) nodes[i] = i;
+        for (int i = 0; i < n; ++i)
+        {
+            nodes[i] = i;
+        }
         for (int i = n - 1; i > 0; --i)
+        {
             std::swap(nodes[i], nodes[rng() % static_cast<unsigned>(i + 1)]);
-        for (int i = 1; i < n; ++i) {
+        }
+        for (int i = 1; i < n; ++i)
+        {
             int parent = nodes[rng() % static_cast<unsigned>(i)];
             double w = 0.1 + static_cast<double>(rng() % 100) /
                                  10.0;  // Integer tenths produce exact ties.
@@ -136,17 +157,24 @@ std::string hdbscan_text() {
     p.cardinality = 3;
     p.seed = 42;
     // Pin one thread for reproducible snapshot inputs.
-#ifdef _OPENMP
-    omp_set_num_threads(1);
-#endif
+    mixdex::test::set_threads(1);
     auto synth = make_synthetic(p);
     auto r = hdbscan(synth.dataset, 5, 5, HDBSCANMode::Exact, SearchMethod::BallTree);
     std::string out = "labels:";
-    for (int l : r.labels) append(out, " %d", l);
+    for (int l : r.labels)
+    {
+        append(out, " %d", l);
+    }
     out += "\nstabilities:";
-    for (double s : r.cluster_stabilities) append(out, " %.6f", s);
+    for (double s : r.cluster_stabilities)
+    {
+        append(out, " %.6f", s);
+    }
     out += "\nscores:";
-    for (double s : r.outlier_scores) append(out, " %.6f", s);
+    for (double s : r.outlier_scores)
+    {
+        append(out, " %.6f", s);
+    }
     out += "\n";
     return out;
 #else
@@ -157,7 +185,10 @@ std::string hdbscan_text() {
 
 void report_diff(const char* what, const std::string& got, const std::string& want) {
     std::size_t i = 0;
-    while (i < got.size() && i < want.size() && got[i] == want[i]) ++i;
+    while (i < got.size() && i < want.size() && got[i] == want[i])
+    {
+        ++i;
+    }
     std::size_t ls = got.rfind('\n', i == 0 ? 0 : i - 1);
     ls = (ls == std::string::npos) ? 0 : ls + 1;
     std::fprintf(stderr,
@@ -168,26 +199,31 @@ void report_diff(const char* what, const std::string& got, const std::string& wa
                  want.c_str() + std::min(ls, want.size()));
 }
 
+bool compare_snapshot(const char* label, const std::string& actual, const std::string& expected) {
+    if (actual == expected)
+    {
+        return true;
+    }
+    report_diff(label, actual, expected);
+    return false;
+}
+
+void check_snapshots(bool dump) {
+    const std::string cond = cond_tree_text();
+    const std::string hd = hdbscan_text();
+    if (dump)
+    {
+        std::printf("@@COND\n%s@@HDBSCAN\n%s@@END\n", cond.c_str(), hd.c_str());
+        return;
+    }
+    const bool condensed_ok = compare_snapshot("cond_tree", cond, kSnapshotCondTree);
+    const bool hdbscan_ok = compare_snapshot("hdbscan", hd, kSnapshotHdbscan);
+    MIXDEX_CHECK(condensed_ok && hdbscan_ok);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::string cond = cond_tree_text();
-    const std::string hd = hdbscan_text();
-    if (argc > 1 && std::strcmp(argv[1], "--dump") == 0) {
-        std::printf("@@COND\n%s@@HDBSCAN\n%s@@END\n", cond.c_str(), hd.c_str());
-        return 0;
-    }
-    bool ok = true;
-    if (cond != kSnapshotCondTree) {
-        report_diff("cond_tree", cond, kSnapshotCondTree);
-        ok = false;
-    }
-    if (hd != kSnapshotHdbscan) {
-        report_diff("hdbscan", hd, kSnapshotHdbscan);
-        ok = false;
-    }
-    if (!ok)
-        return 1;
-    std::puts("OK");
+    check_snapshots(argc > 1 && std::strcmp(argv[1], "--dump") == 0);
     return 0;
 }

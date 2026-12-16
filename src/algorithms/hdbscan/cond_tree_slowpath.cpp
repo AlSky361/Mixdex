@@ -1,5 +1,6 @@
+/// @file cond_tree_slowpath.cpp
+
 #include <map>
-#include <unordered_map>
 #include <vector>
 
 #include "cond_tree_internal.hpp"
@@ -7,119 +8,54 @@
 namespace mixdex {
 namespace detail {
 
-void slow_path(CondTreeState& st, const StepInfo& step, const ClusterPoints& cluster_points) {
-    const auto& edges = st.edges;
-    const int n = st.n;
-    const int min_cluster_size = st.min_cluster_size;
-    const auto& core = st.core;
-    Graph& g = st.g;
-    std::vector<int>& cluster = st.cluster;
-    std::vector<std::vector<int>>& cl_members = st.cl_members;
-    std::vector<CondRow>& rows = st.rows;
-    std::vector<double>& lambda_birth = st.lambda_birth;
-    int& next_cl = st.next_cl;
-    const std::size_t i = step.i;
-    const std::size_t j = step.j;
-    const double w = step.w;
-    const double lambda = step.lambda;
-    RollbackUF& uf = st.uf;
-    (void)edges;
-    (void)i;
-    (void)j;
+namespace {
 
-    std::vector<int> all_affected_points;
+std::vector<std::vector<int>> retain_live_components(CondTreeState& st,
+                                                     int cluster,
+                                                     double lambda,
+                                                     const std::vector<int>& points) {
+    // A live cluster is a component before the cut and can only split.
+    std::map<int, std::vector<int>> components;
+    for (int p : points)
     {
-        std::size_t total = 0;
-        for (auto& [cl_id, pts] : cluster_points) total += pts->size();
-        all_affected_points.reserve(total);
-        for (auto& [cl_id, pts] : cluster_points) {
-            all_affected_points.insert(all_affected_points.end(), pts->begin(), pts->end());
-        }
+        components[st.uf.find_root(p)].push_back(p);
     }
 
-    std::unordered_map<int, int> comp_id;
-    comp_id.reserve(all_affected_points.size() * 2);
-    for (int p : all_affected_points) {
-        comp_id[p] = uf.find_root(p);
+    std::vector<std::vector<int>> alive;
+    for (auto& [root, component] : components)
+    {
+        if (component.size() >= static_cast<std::size_t>(st.min_cluster_size) &&
+            (component.size() > 1 || st.self_edges[component.front()] > 0))
+        {
+            alive.push_back(std::move(component));
+            continue;
+        }
+        for (int p : component)
+        {
+            shed_point(st, cluster, p, lambda);
+        }
     }
+    return alive;
+}
 
-    for (auto& [cl_id, pts_ptr] : cluster_points) {
-        const std::vector<int>& pts = *pts_ptr;
-        // Ordered UF roots keep component traversal stable across standard libraries.
-        std::map<int, std::vector<int>> comp_to_pts;
-        for (int p : pts) {
-            comp_to_pts[comp_id[p]].push_back(p);
+}  // namespace
+
+void slow_path(CondTreeState& st, const StepInfo& step, const ClusterPoints& cluster_points) {
+    for (const auto& [cluster, points] : cluster_points)
+    {
+        auto alive = retain_live_components(st, cluster, step.lambda, *points);
+        auto& members = st.cl_members[cluster - st.n];
+        members.clear();
+        members.shrink_to_fit();
+
+        if (alive.size() == 1)
+        {
+            members = std::move(alive.front());  // Keep the continuing cluster ID.
+            continue;
         }
-
-        struct CompInfo {
-            int cid;
-            int size;
-            bool has_edges;
-            std::vector<int> pts;
-        };
-
-        std::vector<CompInfo> comps;
-
-        for (auto& [cid, cpts] : comp_to_pts) {
-            bool has_edges = false;
-
-            for (int p : cpts) {
-                for (int ei : g.incident_edges(p)) {
-                    if (g.edge_removed(ei))
-                        continue;
-                    const Edge& ed = g.get_edges()[ei];
-                    int other = (ed.u == p ? ed.v : ed.u);
-                    auto other_it = comp_id.find(other);
-                    if (other_it != comp_id.end() && other_it->second == cid) {
-                        has_edges = true;
-                        break;
-                    }
-                }
-                if (has_edges)
-                    break;
-            }
-
-            if (!has_edges) {
-                for (int p : cpts) {
-                    if (core[p] > w) {
-                        has_edges = true;
-                        break;
-                    }
-                }
-            }
-
-            comps.push_back({cid, static_cast<int>(cpts.size()), has_edges, std::move(cpts)});
-        }
-
-        std::vector<CompInfo*> alive;
-        for (auto& c : comps) {
-            if (c.has_edges && c.size >= min_cluster_size) {
-                alive.push_back(&c);
-            } else {
-                for (int p : c.pts) {
-                    shed_point(st, cl_id, p, lambda);
-                }
-            }
-        }
-
-        cl_members[cl_id - n].clear();
-        cl_members[cl_id - n].shrink_to_fit();
-
-        if (alive.size() == 1) {
-            // Retain the cluster ID; only shed points have left.
-            cl_members[cl_id - n] = std::move(alive[0]->pts);
-        } else {
-            for (auto* cinfo : alive) {
-                int new_id = allocate_cluster_id(next_cl);
-                rows.push_back({cl_id, new_id, lambda, cinfo->size});
-                lambda_birth.push_back(lambda);
-
-                cl_members.push_back(std::move(cinfo->pts));
-
-                for (int p : cl_members.back()) {
-                    cluster[p] = new_id;
-                }
-            }
+        for (auto& component : alive)
+        {
+            append_child_cluster(st, cluster, step.lambda, std::move(component));
         }
     }
 }

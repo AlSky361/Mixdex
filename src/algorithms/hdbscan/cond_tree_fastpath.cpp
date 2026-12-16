@@ -1,300 +1,319 @@
+/// @file cond_tree_fastpath.cpp
+
 #include <algorithm>
+#include <cassert>
+#ifdef MIXDEX_PROFILE_FASTPATH
+#include <array>
+#include <mutex>
+#endif
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "cond_tree_internal.hpp"
 
-namespace mixdex {
+namespace mixdex::detail {
+
+namespace {
+
+constexpr std::size_t kMaxSingleCutGroupSize = 2;
+
+enum class CutOutcome {
+    Multicluster,
+    NonSingleLink,
+    LargeGroup,
+    UnrelatedLoop,
+    NoSplit,
+    Applied
+};
+
+struct CutGroup {
+    const Edge* link = nullptr;
+    const Edge* loop = nullptr;
+    std::size_t link_count = 0;
+};
+
+CutGroup classify_cut_group(std::span<const Edge> edges) {
+    CutGroup result;
+    for (const Edge& edge : edges)
+    {
+        if (edge.u == edge.v)
+        {
+            result.loop = &edge;
+        }
+        else
+        {
+            result.link = &edge;
+            ++result.link_count;
+        }
+    }
+    return result;
+}
 
 #ifdef MIXDEX_PROFILE_FASTPATH
-long long g_fp_hot_steps = 0;
-long long g_fp_reason_multicluster = 0;
-long long g_fp_reason_multinonself = 0;
-long long g_fp_reason_group_gt2 = 0;
-long long g_fp_reason_self_unrelated = 0;
-long long g_fp_reason_cap_bothbig = 0;
-long long g_fp_reason_ok = 0;
-long long g_fp_multinonself_edgesum = 0;
-long long g_fp_multinonself_sizesum = 0;
-long long g_fp_multinonself_count = 0;
+constexpr std::size_t kProfileClusterSize = 50;
+// Counter order follows CutOutcome.
+constexpr std::array kOutcomeCounters{
+    &FastPathProfile::multicluster,
+    &FastPathProfile::multinonself,
+    &FastPathProfile::group_gt2,
+    &FastPathProfile::self_unrelated,
+    &FastPathProfile::cap_bothbig,
+    &FastPathProfile::ok,
+};
+static_assert(kOutcomeCounters.size() == static_cast<std::size_t>(CutOutcome::Applied) + 1);
+
+std::mutex g_profile_mutex;
+FastPathProfile g_profile;
+
+std::size_t largest_affected_cluster(const CondTreeState& st,
+                                     const std::unordered_set<int>& affected) {
+    std::size_t max_size = 0;
+    for (int id : affected)
+    {
+        max_size = std::max(max_size, st.cl_members[id - st.n].size());
+    }
+    return max_size;
+}
+
+void record_cut(CutOutcome outcome, std::size_t cluster_size, std::size_t links) {
+    if (cluster_size <= kProfileClusterSize)
+    {
+        return;
+    }
+
+    const std::lock_guard lock(g_profile_mutex);
+    ++g_profile.hot_steps;
+    const auto counter = kOutcomeCounters[static_cast<std::size_t>(outcome)];
+    ++(g_profile.*counter);
+    if (outcome == CutOutcome::NonSingleLink)
+    {
+        g_profile.nonself_edges += links;
+        g_profile.cluster_sizes += cluster_size;
+    }
+}
 #endif
 
-namespace detail {
+bool advance_frontier(const Graph& graph,
+                      std::vector<int>& frontier,
+                      std::unordered_set<int>& visited) {
+    std::vector<int> next;
+    for (int from : frontier)
+    {
+        for (int edge_id : graph.incident_edges(from))
+        {
+            if (graph.edge_removed(edge_id))
+            {
+                continue;
+            }
+
+            const Edge& edge = graph.get_edges()[edge_id];
+            const int to = edge.u == from ? edge.v : edge.u;
+            if (visited.insert(to).second)
+            {
+                next.push_back(to);
+            }
+        }
+    }
+    frontier = std::move(next);
+    return frontier.empty();
+}
+
+std::vector<int> find_small_side(const Graph& graph, const Edge& cut, std::size_t cap) {
+    std::unordered_set<int> visited_u{cut.u}, visited_v{cut.v};
+    std::vector<int> frontier_u{cut.u}, frontier_v{cut.v};
+    bool u_exhausted = false, v_exhausted = false;
+
+    while (visited_v.size() <= cap && !v_exhausted)
+    {
+        u_exhausted = advance_frontier(graph, frontier_u, visited_u);
+        if (u_exhausted || visited_u.size() > cap)
+        {
+            break;
+        }
+        v_exhausted = advance_frontier(graph, frontier_v, visited_v);
+    }
+
+    while (!u_exhausted && visited_u.size() <= cap)
+    {
+        u_exhausted = advance_frontier(graph, frontier_u, visited_u);
+    }
+
+    if (!v_exhausted && visited_v.size() <= cap && visited_u.size() > cap)
+    {
+        while (!v_exhausted && visited_v.size() <= cap)
+        {
+            v_exhausted = advance_frontier(graph, frontier_v, visited_v);
+        }
+    }
+
+    // An exhausted frontier added no vertices, so it remains within the cap.
+    const std::unordered_set<int>* smaller = nullptr;
+    if (u_exhausted && !(v_exhausted && visited_v.size() < visited_u.size()))
+    {
+        smaller = &visited_u;
+    }
+    else if (v_exhausted)
+    {
+        smaller = &visited_v;
+    }
+    if (!smaller)
+    {
+        return {};
+    }
+
+    std::vector<int> points(smaller->begin(), smaller->end());
+    std::sort(points.begin(), points.end());  // Preserve row order across hash implementations.
+    return points;
+}
+
+std::vector<int> complement_points(const std::vector<int>& points,
+                                   const std::vector<int>& small_side,
+                                   int size) {
+    const std::unordered_set<int> small_set(small_side.begin(), small_side.end());
+    std::vector<int> complement;
+    complement.reserve(size);
+    for (int p : points)
+    {
+        if (!small_set.contains(p))
+        {
+            complement.push_back(p);
+        }
+    }
+    return complement;
+}
+
+bool singleton_alive(const CondTreeState& st,
+                     const std::vector<int>& points,
+                     const std::vector<int>& small_side) {
+    const std::unordered_set<int> small_set(small_side.begin(), small_side.end());
+    const auto other = std::find_if(points.begin(), points.end(), [&](int p) {
+        return !small_set.contains(p);
+    });
+    assert(other != points.end());
+    return st.self_edges[*other] > 0;
+}
+
+void apply_single_cut(CondTreeState& st, int parent, double lambda, std::vector<int> small_side) {
+    const int small_size = static_cast<int>(small_side.size());
+    const bool small_alive = small_size >= st.min_cluster_size &&
+                             (small_size > 1 || st.self_edges[small_side.front()] > 0);
+
+    const int parent_index = parent - st.n;
+    auto& points = st.cl_members[parent_index];
+    const int other_size = static_cast<int>(points.size()) - small_size;
+    bool other_alive = other_size >= st.min_cluster_size;
+    if (other_alive && other_size == 1)
+    {
+        other_alive = singleton_alive(st, points, small_side);
+    }
+    if (!small_alive)
+    {
+        for (int p : small_side)
+        {
+            shed_point(st, parent, p, lambda);
+        }
+    }
+
+    if (other_alive)
+    {
+        auto other_side = complement_points(points, small_side, other_size);
+        if (small_alive)
+        {
+            append_child_cluster(st, parent, lambda, std::move(small_side));
+            append_child_cluster(st, parent, lambda, std::move(other_side));
+            st.cl_members[parent_index].clear();
+            st.cl_members[parent_index].shrink_to_fit();
+        }
+        else
+        {
+            points = std::move(other_side);  // Keep the continuing cluster ID.
+        }
+        return;
+    }
+
+    const std::unordered_set<int> small_set(small_side.begin(), small_side.end());
+    for (int p : points)
+    {
+        if (!small_set.contains(p))
+        {
+            shed_point(st, parent, p, lambda);
+        }
+    }
+    if (small_alive)
+    {
+        points = std::move(small_side);
+    }
+    else
+    {
+        points.clear();
+        points.shrink_to_fit();
+    }
+}
+
+CutOutcome handle_cut(CondTreeState& st,
+                      const StepInfo& step,
+                      const std::unordered_set<int>& affected,
+                      const CutGroup& group) {
+    if (affected.size() != 1)
+    {
+        return CutOutcome::Multicluster;
+    }
+    if (group.link_count != 1)
+    {
+        return CutOutcome::NonSingleLink;
+    }
+    if (step.j - step.i > kMaxSingleCutGroupSize)
+    {
+        return CutOutcome::LargeGroup;
+    }
+    const Edge& cut = *group.link;
+    if (group.loop && group.loop->u != cut.u && group.loop->u != cut.v)
+    {
+        return CutOutcome::UnrelatedLoop;
+    }
+
+    const int parent = *affected.begin();
+    const auto cap = static_cast<std::size_t>(st.min_cluster_size) + 1;
+    auto small_side = find_small_side(st.g, cut, cap);
+    // Removing a redundant edge can leave the cluster connected.
+    if (small_side.empty() || small_side.size() >= st.cl_members[parent - st.n].size())
+    {
+        return CutOutcome::NoSplit;
+    }
+
+    apply_single_cut(st, parent, step.lambda, std::move(small_side));
+    return CutOutcome::Applied;
+}
+
+}  // namespace
+
+#ifdef MIXDEX_PROFILE_FASTPATH
+FastPathProfile fast_path_profile(bool reset) {
+    const std::lock_guard lock(g_profile_mutex);
+    const auto snapshot = g_profile;
+    if (reset)
+    {
+        g_profile = {};
+    }
+    return snapshot;
+}
+#endif
 
 bool try_fast_path(CondTreeState& st,
                    const StepInfo& step,
-                   const std::unordered_set<int>& affected_clusters,
-                   const ClusterPoints& cluster_points) {
-    const auto& edges = st.edges;
-    const int n = st.n;
-    const int min_cluster_size = st.min_cluster_size;
-    const auto& core = st.core;
-    Graph& g = st.g;
-    std::vector<int>& cluster = st.cluster;
-    std::vector<std::vector<int>>& cl_members = st.cl_members;
-    std::vector<CondRow>& rows = st.rows;
-    std::vector<double>& lambda_birth = st.lambda_birth;
-    int& next_cl = st.next_cl;
-    const std::size_t i = step.i;
-    const std::size_t j = step.j;
-    const double w = step.w;
-    const double lambda = step.lambda;
-
-    bool fast_path_ok = false;
-    int fast_path_cl_id = -1;
-    std::vector<int> fp_small_side;
-    bool fp_small_is_u = true;
-    const std::size_t cap = static_cast<std::size_t>(min_cluster_size) + 1;
-
+                   const std::unordered_set<int>& affected_clusters) {
+    const auto edges = std::span(st.edges).subspan(step.i, step.j - step.i);
+    const auto group = classify_cut_group(edges);
 #ifdef MIXDEX_PROFILE_FASTPATH
-    {
-        std::size_t max_affected_size = 0;
-        for (auto& kv : cluster_points) {
-            max_affected_size = std::max(max_affected_size, kv.second->size());
-        }
-        if (max_affected_size > 50) {
-            std::size_t k_self = 0, k_nonself = 0;
-            for (std::size_t k = i; k < j; ++k) {
-                if (edges[k].u == edges[k].v)
-                    ++k_self;
-                else
-                    ++k_nonself;
-            }
-            ++g_fp_hot_steps;
-            if (affected_clusters.size() != 1)
-                ++g_fp_reason_multicluster;
-            else if (k_nonself != 1) {
-                ++g_fp_reason_multinonself;
-                g_fp_multinonself_edgesum += static_cast<long long>(k_nonself);
-                g_fp_multinonself_sizesum += static_cast<long long>(max_affected_size);
-                ++g_fp_multinonself_count;
-            } else if ((j - i) > 2)
-                ++g_fp_reason_group_gt2;
-        }
-    }
+    const auto cluster_size = largest_affected_cluster(st, affected_clusters);
 #endif
-
-    bool entered_fastpath_branch = false;
-    int fp_u = -1, fp_v = -1;
-    {
-        std::size_t k_self = 0, k_nonself = 0;
-        int nonself_idx = -1;
-        for (std::size_t k = i; k < j; ++k) {
-            if (edges[k].u == edges[k].v)
-                ++k_self;
-            else {
-                ++k_nonself;
-                nonself_idx = static_cast<int>(k);
-            }
-        }
-
-        if (affected_clusters.size() == 1 && k_nonself == 1 && (j - i) <= 2 && k_self <= 1) {
-            bool self_ok = true;
-            if (k_self == 1) {
-                for (std::size_t k = i; k < j; ++k) {
-                    if (edges[k].u == edges[k].v) {
-                        int sp = edges[k].u;
-                        if (sp != edges[nonself_idx].u && sp != edges[nonself_idx].v)
-                            self_ok = false;
-                    }
-                }
-            }
-            if (self_ok) {
-                entered_fastpath_branch = true;
-                fp_u = edges[nonself_idx].u;
-                fp_v = edges[nonself_idx].v;
-            }
+    const auto outcome = handle_cut(st, step, affected_clusters, group);
 #ifdef MIXDEX_PROFILE_FASTPATH
-            else {
-                std::size_t max_affected_size = 0;
-                for (auto& kv : cluster_points)
-                    max_affected_size = std::max(max_affected_size, kv.second->size());
-                if (max_affected_size > 50) {
-                    ++g_fp_reason_self_unrelated;
-                }
-            }
+    record_cut(outcome, cluster_size, group.link_count);
 #endif
-        }
-    }
-
-    if (entered_fastpath_branch) {
-        fast_path_cl_id = *affected_clusters.begin();
-        int u0 = fp_u, v0 = fp_v;
-
-        std::unordered_set<int> visited_u{u0}, visited_v{v0};
-        std::vector<int> frontier_u{u0}, frontier_v{v0};
-        bool u_exhausted = false, v_exhausted = false;
-
-        auto step_frontier = [&](std::vector<int>& frontier,
-                                 std::unordered_set<int>& visited,
-                                 std::unordered_set<int>& other_visited) -> bool {
-            std::vector<int> next;
-            for (int x : frontier) {
-                for (int ei : g.incident_edges(x)) {
-                    if (g.edge_removed(ei))
-                        continue;
-                    const Edge& ed = g.get_edges()[ei];
-                    if (ed.u == ed.v)
-                        continue;
-                    int y = (ed.u == x ? ed.v : ed.u);
-                    if (cluster[y] != fast_path_cl_id)
-                        continue;
-                    if (visited.count(y))
-                        continue;
-
-                    visited.insert(y);
-                    next.push_back(y);
-                }
-            }
-            frontier = std::move(next);
-            return frontier.empty();
-        };
-
-        while (visited_u.size() <= cap && visited_v.size() <= cap && !u_exhausted && !v_exhausted) {
-            u_exhausted = step_frontier(frontier_u, visited_u, visited_v);
-            if (u_exhausted || visited_u.size() > cap)
-                break;
-            v_exhausted = step_frontier(frontier_v, visited_v, visited_u);
-        }
-
-        if (!u_exhausted && visited_u.size() <= cap) {
-            while (!u_exhausted && visited_u.size() <= cap) {
-                u_exhausted = step_frontier(frontier_u, visited_u, visited_v);
-            }
-        }
-        if (!v_exhausted && visited_v.size() <= cap && visited_u.size() > cap) {
-            while (!v_exhausted && visited_v.size() <= cap) {
-                v_exhausted = step_frontier(frontier_v, visited_v, visited_u);
-            }
-        }
-
-        bool u_small = u_exhausted && visited_u.size() <= cap;
-        bool v_small = v_exhausted && visited_v.size() <= cap;
-
-        if (u_small && !(v_small && visited_v.size() < visited_u.size())) {
-            fp_small_side.assign(visited_u.begin(), visited_u.end());
-            std::sort(fp_small_side.begin(),
-                      fp_small_side.end());  // Keep row order independent of hash iteration.
-            fp_small_is_u = true;
-            fast_path_ok = true;
-        } else if (v_small) {
-            fp_small_side.assign(visited_v.begin(), visited_v.end());
-            std::sort(fp_small_side.begin(),
-                      fp_small_side.end());  // Keep row order independent of hash iteration.
-            fp_small_is_u = false;
-            fast_path_ok = true;
-        }
-
-        auto idx_it0 = cluster_points.find(fast_path_cl_id);
-        if (fast_path_ok && idx_it0 != cluster_points.end() &&
-            fp_small_side.size() >= idx_it0->second->size()) {
-            fast_path_ok = false;
-        }
-#ifdef MIXDEX_PROFILE_FASTPATH
-        {
-            std::size_t max_affected_size = 0;
-            for (auto& kv : cluster_points)
-                max_affected_size = std::max(max_affected_size, kv.second->size());
-            if (max_affected_size > 50) {
-                if (fast_path_ok)
-                    ++g_fp_reason_ok;
-                else
-                    ++g_fp_reason_cap_bothbig;
-            }
-        }
-#endif
-    }
-
-    if (fast_path_ok) {
-        (void)fp_small_is_u;
-
-        int small_size = static_cast<int>(fp_small_side.size());
-        bool small_has_edges = (small_size > 1);
-        if (!small_has_edges) {
-            int p = fp_small_side[0];
-            if (core[p] > w)
-                small_has_edges = true;
-        }
-
-        auto& full_pts = cl_members[fast_path_cl_id - n];
-        int full_size = static_cast<int>(full_pts.size());
-        int big_size = full_size - small_size;
-        bool big_has_edges = big_size > 1;
-        if (!big_has_edges && big_size == 1) {
-            std::unordered_set<int> small_set(fp_small_side.begin(), fp_small_side.end());
-            for (int p : full_pts) {
-                if (!small_set.count(p)) {
-                    if (core[p] > w)
-                        big_has_edges = true;
-                    break;
-                }
-            }
-        }
-
-        bool small_alive = small_has_edges && small_size >= min_cluster_size;
-        if (!small_alive) {
-            for (int p : fp_small_side) {
-                shed_point(st, fast_path_cl_id, p, lambda);
-            }
-        }
-
-        bool big_alive = big_has_edges && big_size >= min_cluster_size;
-
-        if (small_alive && big_alive) {
-            std::unordered_set<int> small_set(fp_small_side.begin(), fp_small_side.end());
-            std::vector<int> big_pts;
-            big_pts.reserve(big_size);
-            for (int p : full_pts) {
-                if (!small_set.count(p))
-                    big_pts.push_back(p);
-            }
-
-            int small_id = allocate_cluster_id(next_cl);
-            rows.push_back({fast_path_cl_id, small_id, lambda, small_size});
-            lambda_birth.push_back(lambda);
-            cl_members.push_back(fp_small_side);
-            for (int p : cl_members.back()) cluster[p] = small_id;
-
-            int big_id = allocate_cluster_id(next_cl);
-            rows.push_back({fast_path_cl_id, big_id, lambda, big_size});
-            lambda_birth.push_back(lambda);
-            cl_members.push_back(std::move(big_pts));
-            for (int p : cl_members.back()) cluster[p] = big_id;
-
-            full_pts.clear();
-            full_pts.shrink_to_fit();
-        } else if (big_alive) {
-            std::unordered_set<int> small_set(fp_small_side.begin(), fp_small_side.end());
-            std::vector<int> big_pts;
-            big_pts.reserve(big_size);
-            for (int p : full_pts) {
-                if (!small_set.count(p))
-                    big_pts.push_back(p);
-            }
-            full_pts = std::move(big_pts);  // Retain the continuing cluster ID.
-        } else if (small_alive) {
-            std::unordered_set<int> small_set(fp_small_side.begin(), fp_small_side.end());
-            for (int p : full_pts) {
-                if (!small_set.count(p))
-                    shed_point(st, fast_path_cl_id, p, lambda);
-            }
-            full_pts = fp_small_side;  // Retain the continuing cluster ID.
-        } else {
-            std::unordered_set<int> small_set(fp_small_side.begin(), fp_small_side.end());
-            for (int p : full_pts) {
-                if (!small_set.count(p))
-                    shed_point(st, fast_path_cl_id, p, lambda);
-            }
-            full_pts.clear();
-            full_pts.shrink_to_fit();
-        }
-
-        return true;
-    }
-
-    return false;
+    return outcome == CutOutcome::Applied;
 }
 
-}  // namespace detail
-}  // namespace mixdex
+}  // namespace mixdex::detail
