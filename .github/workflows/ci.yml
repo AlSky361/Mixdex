@@ -59,6 +59,28 @@ jobs:
           python -m pip install --no-deps --target installed-python dist/*.whl
           PYTHONPATH="$PWD/installed-python" python tests/install/wheel_smoke.py
 
+  cpp-naming:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install Clang and Python headers for analysis
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 clang-tidy-19
+          python -m pip install 'pybind11>=3.0'
+      - name: Configure compile commands
+        run: |
+          cmake -S . -B build-naming -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-19 \
+                -DMIXDEX_BUILD_TESTS=ON -DUSE_OPENMP=OFF -DUSE_NATIVE=OFF \
+                -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
+      - name: Report C++ naming warnings
+        run: |
+          clang-tidy-19 --verify-config
+          run-clang-tidy-19 -clang-tidy-binary clang-tidy-19 -p build-naming -j 2 -quiet \
+            '/(src|python/bindings|tests)/.*[.]cpp$'
+
   # C++ ThreadSanitizer checks use Clang, libomp and Archer; Python is not instrumented.
   tsan:
     name: linux-clang-tsan
