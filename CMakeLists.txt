@@ -31,6 +31,7 @@ add_library(mixdex_lib STATIC
     src/types.cpp
     src/data/categorical.cpp
     src/data/encoding.cpp
+    src/data/record_schema.cpp
     src/data/dataset_validation.cpp
     src/data/dataset_rows.cpp
     src/data/dataset_columns.cpp
@@ -168,10 +169,28 @@ pybind11_add_module(mixdex
     python/bindings/bind_hdbscan.cpp
 )
 
-# Python catalog facade is distributed next to the extension module.
-configure_file(python/mixdex_catalog.py ${CMAKE_CURRENT_BINARY_DIR}/mixdex_catalog.py COPYONLY)
-configure_file(python/mixdex_preprocessing.py ${CMAKE_CURRENT_BINARY_DIR}/mixdex_preprocessing.py COPYONLY)
-configure_file(python/mixdex_encoding.py ${CMAKE_CURRENT_BINARY_DIR}/mixdex_encoding.py COPYONLY)
+# Use one file list for local builds and installed wheels.
+set(MIXDEX_PYTHON_SOURCES
+    mixdex_catalog.py
+    mixdex_preprocessing.py
+    mixdex_encoding.py
+    mixdex_schema.py
+    _mixdex_catalog/__init__.py
+    _mixdex_catalog/filters.py
+    _mixdex_catalog/persistence.py
+    _mixdex_catalog/snapshot.py
+    _mixdex_catalog/source.py
+    _mixdex_catalog/storage.py
+    _mixdex_catalog/transform.py
+)
+foreach(module IN LISTS MIXDEX_PYTHON_SOURCES)
+    configure_file("python/${module}" "${CMAKE_CURRENT_BINARY_DIR}/${module}" COPYONLY)
+    get_filename_component(package "${module}" DIRECTORY)
+    if(NOT package)
+        set(package ".")
+    endif()
+    install(FILES "python/${module}" DESTINATION "${package}" COMPONENT PythonRuntime)
+endforeach()
 
 target_link_libraries(mixdex PRIVATE
     mixdex_lib
@@ -186,77 +205,41 @@ foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
 endforeach()
 install(TARGETS mixdex LIBRARY DESTINATION . COMPONENT PythonRuntime
     RUNTIME DESTINATION . COMPONENT PythonRuntime)
-install(FILES python/mixdex_catalog.py python/mixdex_preprocessing.py python/mixdex_encoding.py
-    DESTINATION . COMPONENT PythonRuntime)
 endif()
 
 # Enable C++ tests with -DMIXDEX_BUILD_TESTS=ON; run with ctest.
 option(MIXDEX_BUILD_TESTS "Build C++ tests" OFF)
 if(MIXDEX_BUILD_TESTS)
     enable_testing()
-    add_executable(test_encoding tests/cpp/test_encoding.cpp)
-    target_link_libraries(test_encoding PRIVATE mixdex_lib)
-    add_test(NAME encoding COMMAND test_encoding)
-    add_executable(test_dataset_contracts tests/cpp/test_dataset_contracts.cpp)
-    target_link_libraries(test_dataset_contracts PRIVATE mixdex_lib)
-    add_test(NAME dataset_contracts COMMAND test_dataset_contracts)
-    add_executable(test_numeric_contracts tests/cpp/test_numeric_contracts.cpp)
-    target_link_libraries(test_numeric_contracts PRIVATE mixdex_lib)
-    add_test(NAME numeric_contracts COMMAND test_numeric_contracts)
-    add_executable(test_graph tests/cpp/test_graph.cpp)
-    target_link_libraries(test_graph PRIVATE mixdex_lib)
-    add_test(NAME graph COMMAND test_graph)
-    add_executable(test_tree_value_semantics tests/cpp/test_tree_value_semantics.cpp)
-    target_link_libraries(test_tree_value_semantics PRIVATE mixdex_lib)
-    add_test(NAME tree_value_semantics COMMAND test_tree_value_semantics)
-    add_executable(test_strided_span tests/cpp/test_strided_span.cpp)
-    target_link_libraries(test_strided_span PRIVATE mixdex_lib)
-    add_test(NAME strided_span COMMAND test_strided_span)
-    add_executable(test_parallel tests/cpp/test_parallel.cpp)
-    target_link_libraries(test_parallel PRIVATE mixdex_lib)
-    add_test(NAME parallel COMMAND test_parallel)
-    add_executable(test_uf tests/cpp/test_uf.cpp)
-    target_link_libraries(test_uf PRIVATE mixdex_lib)
-    add_test(NAME uf COMMAND test_uf)
-    add_executable(test_fixed_max_heap tests/cpp/test_fixed_max_heap.cpp)
-    target_link_libraries(test_fixed_max_heap PRIVATE mixdex_lib)
-    add_test(NAME fixed_max_heap COMMAND test_fixed_max_heap)
-    add_executable(test_rollback_uf tests/cpp/test_rollback_uf.cpp)
-    target_link_libraries(test_rollback_uf PRIVATE mixdex_lib)
-    add_test(NAME rollback_uf COMMAND test_rollback_uf)
-    add_executable(test_quantile tests/cpp/test_quantile.cpp)
-    target_link_libraries(test_quantile PRIVATE mixdex_lib)
-    add_test(NAME quantile COMMAND test_quantile)
-    add_executable(test_distance_extremes tests/cpp/test_distance_extremes.cpp)
-    target_link_libraries(test_distance_extremes PRIVATE mixdex_lib)
-    add_test(NAME distance_extremes COMMAND test_distance_extremes)
-    add_executable(test_scale_validation tests/cpp/test_scale_validation.cpp)
-    target_link_libraries(test_scale_validation PRIVATE mixdex_lib)
-    add_test(NAME scale_validation COMMAND test_scale_validation)
-    add_executable(test_dt_boruvka tests/cpp/test_dt_boruvka.cpp)
-    target_link_libraries(test_dt_boruvka PRIVATE mixdex_lib)
-    add_test(NAME dt_boruvka COMMAND test_dt_boruvka)
-    add_executable(test_duplicates tests/cpp/test_duplicates.cpp)
-    target_link_libraries(test_duplicates PRIVATE mixdex_lib)
-    add_test(NAME duplicates COMMAND test_duplicates)
-    add_executable(test_weights tests/cpp/test_weights.cpp)
-    target_link_libraries(test_weights PRIVATE mixdex_lib)
-    add_test(NAME weights COMMAND test_weights)
-    add_executable(test_cond_tree_snapshot tests/cpp/test_cond_tree_snapshot.cpp)
-    target_link_libraries(test_cond_tree_snapshot PRIVATE mixdex_lib)
-    add_test(NAME cond_tree_snapshot COMMAND test_cond_tree_snapshot)
-    add_executable(test_cond_tree_mcs1 tests/cpp/test_cond_tree_mcs1.cpp)
-    target_link_libraries(test_cond_tree_mcs1 PRIVATE mixdex_lib)
-    add_test(NAME cond_tree_mcs1 COMMAND test_cond_tree_mcs1)
-    add_executable(test_mst_determinism tests/cpp/test_mst_determinism.cpp)
-    target_link_libraries(test_mst_determinism PRIVATE mixdex_lib)
-    add_test(NAME mst_determinism COMMAND test_mst_determinism)
-    add_executable(test_hdbscan_determinism tests/cpp/test_hdbscan_determinism.cpp)
-    target_link_libraries(test_hdbscan_determinism PRIVATE mixdex_lib)
-    add_test(NAME hdbscan_determinism COMMAND test_hdbscan_determinism)
-    add_executable(test_parallel_algorithms tests/cpp/test_parallel_algorithms.cpp)
-    target_link_libraries(test_parallel_algorithms PRIVATE mixdex_lib)
-    add_test(NAME parallel_algorithms COMMAND test_parallel_algorithms)
+    function(mixdex_add_test name)
+        add_executable(test_${name} tests/cpp/test_${name}.cpp)
+        target_link_libraries(test_${name} PRIVATE mixdex_lib)
+        add_test(NAME ${name} COMMAND test_${name})
+    endfunction()
+
+    mixdex_add_test(encoding)
+    mixdex_add_test(record_schema)
+    mixdex_add_test(dataset_contracts)
+    mixdex_add_test(numeric_contracts)
+    mixdex_add_test(search_contracts)
+    mixdex_add_test(graph)
+    mixdex_add_test(tree_value_semantics)
+    mixdex_add_test(strided_span)
+    mixdex_add_test(parallel)
+    mixdex_add_test(uf)
+    mixdex_add_test(fixed_max_heap)
+    mixdex_add_test(rollback_uf)
+    mixdex_add_test(quantile)
+    mixdex_add_test(distance_extremes)
+    mixdex_add_test(scale_validation)
+    mixdex_add_test(dt_boruvka)
+    mixdex_add_test(duplicates)
+    mixdex_add_test(weights)
+    mixdex_add_test(cond_tree_snapshot)
+    mixdex_add_test(cond_tree_mcs1)
+    mixdex_add_test(mst_determinism)
+    mixdex_add_test(hdbscan_determinism)
+    mixdex_add_test(parallel_algorithms)
 
     # Compile each header independently to catch hidden include-order dependencies.
     file(GLOB_RECURSE MIXDEX_HEADERS RELATIVE ${CMAKE_SOURCE_DIR}/include
