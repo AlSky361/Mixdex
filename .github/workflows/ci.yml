@@ -26,8 +26,8 @@ jobs:
       OMP_WAIT_POLICY: PASSIVE
       KMP_BLOCKTIME: "0"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with: { python-version: "3.12" }
       - name: libomp (macOS)
         if: runner.os == 'macOS'
@@ -62,8 +62,8 @@ jobs:
   cpp-naming:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with: { python-version: "3.12" }
       - name: Install Clang and Python headers for analysis
         run: |
@@ -91,7 +91,7 @@ jobs:
       OMP_WAIT_POLICY: PASSIVE
       KMP_BLOCKTIME: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: sudo apt-get update && sudo apt-get install -y clang-19 llvm-19 libclang-rt-19-dev cmake curl xz-utils python3
       - name: OpenMP runtime for ThreadSanitizer
         run: |
