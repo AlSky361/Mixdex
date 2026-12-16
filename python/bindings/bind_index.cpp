@@ -1,11 +1,14 @@
+/// @file bind_index.cpp
+
 #include "common.hpp"
+#include "mixdex/data/dataset.hpp"
 #include "mixdex/index/ball_tree/ball_tree.hpp"
 #include "mixdex/index/brute_force/brute_force.hpp"
 #include "mixdex/index/graph/find_k/find_k.hpp"
 #include "mixdex/index/graph/knn_graph/knn_graph.hpp"
 #include "mixdex/index/index.hpp"
 #include "mixdex/index/neighbours.hpp"
-#include "mixdex/types.hpp"
+#include "mixdex/utils/exceptions.hpp"
 
 namespace mixdex::pybind {
 using namespace mixdex;
@@ -34,13 +37,17 @@ void bind_index(py::module_& m) {
            std::vector<std::vector<Code>> sets,
            bool include_ties) {
             if (active.ndim() != 1)
-                throw std::invalid_argument("active must be a one-dimensional uint8 mask");
+            {
+                mixdex::detail::fail<std::invalid_argument>(
+                    "active must be a one-dimensional uint8 mask");
+            }
             const auto& search = index.search();
             py::gil_scoped_release release;
             const RowView q{num, cat, sets};
             auto result = search.knn_filtered(
                 q, k, {active.data(), static_cast<std::size_t>(active.size())}, excluded);
-            if (include_ties && result.size() == static_cast<std::size_t>(k)) {
+            if (include_ties && result.size() == static_cast<std::size_t>(k))
+            {
                 auto tied = search.radius_query(q, result.back().second);
                 std::erase_if(tied, [&](const auto& item) {
                     return !active.data()[item.first] ||
@@ -63,7 +70,7 @@ void bind_index(py::module_& m) {
     def_indexed(
         m,
         "knn",
-        [](const NeighbourSearch& s, int query_idx, int k) {
+        [](const NeighbourSearch& s, Idx query_idx, int k) {
             return s.knn(query_idx, k);
         },
         py::arg("query_idx"),
@@ -81,8 +88,8 @@ void bind_index(py::module_& m) {
     def_indexed(
         m,
         "knn_query",
-        [](const NeighbourSearch& s, const py::object& X_num, const py::object& X_cat, int k) {
-            return knn_query_points(s, X_num, X_cat, k);
+        [](const NeighbourSearch& s, const py::object& x_num, const py::object& x_cat, int k) {
+            return knn_query_points(s, x_num, x_cat, k);
         },
         py::arg("X_num"),
         py::arg("X_cat"),
@@ -91,8 +98,8 @@ void bind_index(py::module_& m) {
     def_indexed(
         m,
         "radius_query_points",
-        [](const NeighbourSearch& s, const py::object& X_num, const py::object& X_cat, double r) {
-            return radius_query_points(s, X_num, X_cat, r);
+        [](const NeighbourSearch& s, const py::object& x_num, const py::object& x_cat, double r) {
+            return radius_query_points(s, x_num, x_cat, r);
         },
         py::arg("X_num"),
         py::arg("X_cat"),
@@ -120,10 +127,12 @@ void bind_index(py::module_& m) {
     struct NodeView {
         int center_idx, left, right, low, high;
         double radius_num, radius_mreach, min_core;
+
         bool is_leaf() const {
-            return left == -1 && right == -1;
+            return left == kInvalidIdx;
         }
     };
+
     py::class_<NodeView>(m, "BallTreeNode")
         .def_readonly("center_idx", &NodeView::center_idx)
         .def_readonly("radius_mreach", &NodeView::radius_mreach)
@@ -142,7 +151,7 @@ void bind_index(py::module_& m) {
              py::keep_alive<1, 2>())
         .def(
             "knn",
-            [](const BallTree& t, int query_idx, int k) {
+            [](const BallTree& t, Idx query_idx, int k) {
                 return t.knn(query_idx, k);
             },
             py::arg("query_idx"),
@@ -155,16 +164,16 @@ void bind_index(py::module_& m) {
             py::arg("k"))
         .def(
             "knn_query",
-            [](const BallTree& t, const py::object& X_num, const py::object& X_cat, int k) {
-                return knn_query_points(t, X_num, X_cat, k);
+            [](const BallTree& t, const py::object& x_num, const py::object& x_cat, int k) {
+                return knn_query_points(t, x_num, x_cat, k);
             },
             py::arg("X_num"),
             py::arg("X_cat"),
             py::arg("k"))
         .def(
             "radius_query_points",
-            [](const BallTree& t, const py::object& X_num, const py::object& X_cat, double r) {
-                return radius_query_points(t, X_num, X_cat, r);
+            [](const BallTree& t, const py::object& x_num, const py::object& x_cat, double r) {
+                return radius_query_points(t, x_num, x_cat, r);
             },
             py::arg("X_num"),
             py::arg("X_cat"),
@@ -182,19 +191,19 @@ void bind_index(py::module_& m) {
         .def("call_metric", &BallTree::call_metric, py::arg("i"), py::arg("j"))
         .def(
             "radius_query",
-            [](const BallTree& t, int query_idx, double r) {
+            [](const BallTree& t, Idx query_idx, double r) {
                 return t.radius_query(query_idx, r);
             },
             py::arg("query_idx"),
             py::arg("r"))
         .def("set_core_dist", &BallTree::set_core_dist)
         .def("bbox_lo",
-             [](const BallTree& t, int node_idx) {
+             [](const BallTree& t, Idx node_idx) {
                  auto s = t.bbox_lo(node_idx);
                  return std::vector<double>(s.begin(), s.end());
              })
         .def("bbox_hi",
-             [](const BallTree& t, int node_idx) {
+             [](const BallTree& t, Idx node_idx) {
                  auto s = t.bbox_hi(node_idx);
                  return std::vector<double>(s.begin(), s.end());
              })
@@ -204,17 +213,19 @@ void bind_index(py::module_& m) {
                                    const auto& mr = t.mreach_nodes();
                                    std::vector<NodeView> out;
                                    out.reserve(ns.size());
-                                   for (std::size_t i = 0; i < ns.size(); ++i) {
+                                   for (std::size_t i = 0; i < ns.size(); ++i)
+                                   {
                                        const auto& n = ns[i];
                                        const bool has = i < mr.size();
-                                       out.push_back({n.center_idx,
-                                                      n.left,
-                                                      n.right,
-                                                      n.low,
-                                                      n.high,
-                                                      n.radius_num,
-                                                      has ? mr[i].radius : 0.0,
-                                                      has ? mr[i].min_core : 0.0});
+                                       out.push_back(
+                                           {n.center_idx,
+                                            n.left,
+                                            n.right,
+                                            n.low,
+                                            n.high,
+                                            n.radius_num,
+                                            has ? mr[i].radius : 0.0,
+                                            has ? mr[i].min_core : 0.0});
                                    }
                                    return out;
                                })
@@ -222,7 +233,7 @@ void bind_index(py::module_& m) {
         .def_property_readonly("root", &BallTree::root);
 
     m.def("full_mreach_edges", [](const Dataset& data, const std::vector<double>& core) {
-        auto metric = [&](int i, int j) {
+        auto metric = [&](Idx i, Idx j) {
             return mixdex::distance(data, i, j);
         };
         return build_full_mreach_edges(data, core, metric);

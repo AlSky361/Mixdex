@@ -1,3 +1,5 @@
+/// @file bind_algorithms.cpp
+
 #include "common.hpp"
 #include "mixdex/algorithms/dbscan/dbscan.hpp"
 #include "mixdex/algorithms/knn/knn_classifier.hpp"
@@ -40,11 +42,11 @@ void bind_algorithms(py::module_& m) {
         "knn_predict",
         [](const NeighbourSearch& s,
            const std::vector<int>& labels,
-           const py::object& X_num,
-           const py::object& X_cat,
+           const py::object& x_num,
+           const py::object& x_cat,
            int k,
            bool distance_weighted) {
-            auto b = make_query_batch(s.dataset(), X_num, X_cat);
+            auto b = make_query_batch(s.dataset(), x_num, x_cat);
             py::gil_scoped_release release;
             return knn_predict(s, labels, b.num_span(), b.cat_span(), b.m, k, distance_weighted);
         },
@@ -67,8 +69,8 @@ void bind_algorithms(py::module_& m) {
     def_indexed(
         m,
         "knn_outlier_scores_points",
-        [](const NeighbourSearch& s, const py::object& X_num, const py::object& X_cat, int k) {
-            auto b = make_query_batch(s.dataset(), X_num, X_cat);
+        [](const NeighbourSearch& s, const py::object& x_num, const py::object& x_cat, int k) {
+            auto b = make_query_batch(s.dataset(), x_num, x_cat);
             py::gil_scoped_release release;
             return knn_distance_scores(s, b.num_span(), b.cat_span(), b.m, k);
         },
@@ -98,8 +100,9 @@ void bind_algorithms(py::module_& m) {
         .def_property_readonly("scores", &LOF::scores)
         .def(
             "score",
-            [](const LOF& lof, const py::object& X_num, const py::object& X_cat) {
-                auto b = make_query_batch(lof.dataset(), X_num, X_cat);
+            [](const LOF& lof, const py::object& x_num, const py::object& x_cat) {
+                lof.check_fresh();
+                auto b = make_query_batch(lof.dataset(), x_num, x_cat);
                 py::gil_scoped_release release;
                 return lof.score(b.num_span(), b.cat_span(), b.m);
             },

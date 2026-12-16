@@ -1,18 +1,21 @@
+/// @file bind_density.cpp
+
 #include <cmath>
 #include <stdexcept>
 
 #include "common.hpp"
+#include "mixdex/data/dataset.hpp"
 #include "mixdex/density/core/core.hpp"
 #include "mixdex/density/hierarchy.hpp"
 #include "mixdex/density/mreach/mreach.hpp"
 #include "mixdex/distance.hpp"
-#include "mixdex/types.hpp"
+#include "mixdex/utils/numeric_validation.hpp"
 
 namespace mixdex::pybind {
 using namespace mixdex;
 
 void bind_density(py::module_& m) {
-    m.def("distance", [](const Dataset& d, int i, int j) {
+    m.def("distance", [](const Dataset& d, Idx i, Idx j) {
         check_index(i, d.n_rows());
         check_index(j, d.n_rows());
         return distance(d, i, j);
@@ -23,26 +26,29 @@ void bind_density(py::module_& m) {
         [](const Dataset& data) {
             const int n = data.n_rows();
             std::vector<std::vector<double>> mat(n, std::vector<double>(n, 0.0));
-            for (int i = 0; i < n; ++i)
-                for (int j = i + 1; j < n; ++j) {
+            for (Idx i = 0; i < n; ++i)
+            {
+                for (Idx j = i + 1; j < n; ++j)
+                {
                     double d = distance(data, i, j);
                     mat[i][j] = d;
                     mat[j][i] = d;
                 }
+            }
             return mat;
         },
         py::arg("data"));
 
     m.def("mreach_distance",
-          [](const std::vector<double>& core, const Dataset& data, int i, int j) {
+          [](const std::vector<double>& core, const Dataset& data, Idx i, Idx j) {
               check_index(i, data.n_rows());
               check_index(j, data.n_rows());
-              if (core.size() != static_cast<std::size_t>(data.n_rows()))
-                  throw std::invalid_argument("one core distance per row is required");
+              detail::check_core_count(core.size(), static_cast<std::size_t>(data.n_rows()));
               for (double value : {core[i], core[j]})
-                  if (!std::isfinite(value) || value < 0)
-                      throw std::invalid_argument("core distances must be finite and nonnegative");
-              auto metric = [&](int a, int b) {
+              {
+                  detail::check_core_value(value);
+              }
+              auto metric = [&](Idx a, Idx b) {
                   return mixdex::distance(data, a, b);
               };
               return mreach_distance(core, i, j, metric);
@@ -74,7 +80,9 @@ void bind_density(py::module_& m) {
                                    std::vector<std::tuple<int, int, double>> out;
                                    out.reserve(h.mst_edges().size());
                                    for (const Edge& e : h.mst_edges())
+                                   {
                                        out.emplace_back(e.u, e.v, e.w);
+                                   }
                                    return out;
                                })
         .def("dbscan_star",

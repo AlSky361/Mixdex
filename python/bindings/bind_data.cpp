@@ -1,12 +1,15 @@
+/// @file bind_data.cpp
+
 #include <algorithm>
 
 #include "common.hpp"
+#include "mixdex/data/dataset.hpp"
 #include "mixdex/density/hierarchy.hpp"
 #include "mixdex/index/neighbours.hpp"
 #include "mixdex/quantile.hpp"
 #include "mixdex/scale.hpp"
 #include "mixdex/synthetic/synthetic.hpp"
-#include "mixdex/types.hpp"
+#include "mixdex/utils/exceptions.hpp"
 #include "mixdex/utils/numeric_validation.hpp"
 
 namespace mixdex::pybind {
@@ -25,17 +28,19 @@ SyntheticParams make_params(std::size_t n,
                             double elongation,
                             double cluster_std,
                             std::uint64_t seed) {
-    return SyntheticParams{n,
-                           d_num,
-                           n_clusters,
-                           separation,
-                           cat_separation,
-                           p_cat,
-                           cardinality,
-                           cluster_density,
-                           elongation,
-                           cluster_std,
-                           seed};
+    return SyntheticParams{
+        n,
+        d_num,
+        n_clusters,
+        separation,
+        cat_separation,
+        p_cat,
+        cardinality,
+        cluster_density,
+        elongation,
+        cluster_std,
+        seed
+    };
 }
 
 // Expose g argument types so pybind11 can infer the composed signature.
@@ -117,22 +122,41 @@ void bind_data(py::module_& m) {
              py::arg("feat_types"),
              py::arg("num_types"),
              py::arg("feat_names"))
+        .def_static("_from_prepared_columns",
+                    [](std::vector<double> numeric,
+                       std::vector<Code> categorical,
+                       std::size_t n,
+                       std::size_t n_numeric,
+                       std::size_t n_categorical,
+                       std::vector<FeatureType> feature_types,
+                       std::vector<NumericType> numeric_types,
+                       std::vector<std::string> names) {
+                        return Dataset(std::move(numeric),
+                                       std::move(categorical),
+                                       n,
+                                       n_numeric,
+                                       n_categorical,
+                                       std::move(feature_types),
+                                       std::move(numeric_types),
+                                       std::move(names),
+                                       DatasetPolicy::KeepConstants);
+                    })
         .def("n_rows", &Dataset::n_rows)
         .def("n_num", &Dataset::n_num)
         .def("n_cat", &Dataset::n_cat)
         .def("n_cols", &Dataset::n_cols)
         .def("feat_type",
-             [](const Dataset& d, int k) {
+             [](const Dataset& d, Idx k) {
                  check_index(k, d.n_cols());
                  return d.feat_type(k);
              })
         .def("num_type",
-             [](const Dataset& d, int k) {
+             [](const Dataset& d, Idx k) {
                  check_index(k, d.n_num());
                  return d.num_type(k);
              })
         .def("feat_name",
-             [](const Dataset& d, int k) {
+             [](const Dataset& d, Idx k) {
                  check_index(k, d.n_cols());
                  return d.feat_name(k);
              })
@@ -145,13 +169,13 @@ void bind_data(py::module_& m) {
                  return d.cat_data();
              })
         .def("row_num",
-             [](const Dataset& d, int i) {
+             [](const Dataset& d, Idx i) {
                  check_index(i, d.n_rows());
                  auto span = d.row_num_span(i);
                  return std::vector<double>(span.begin(), span.end());
              })
         .def("col_num",
-             [](const Dataset& d, int k) {
+             [](const Dataset& d, Idx k) {
                  check_index(k, d.n_num());
                  auto span = d.col_num_span(k);
                  return span.to_vector();
@@ -160,7 +184,7 @@ void bind_data(py::module_& m) {
         .def("set_category_sets", &Dataset::set_category_sets, py::arg("k"), py::arg("sets"))
         .def(
             "weight",
-            [](const Dataset& d, int k) {
+            [](const Dataset& d, Idx k) {
                 check_index(k, d.n_cols());
                 return d.weight(k);
             },
@@ -184,13 +208,17 @@ void bind_data(py::module_& m) {
            QuantileMethod method) {
             auto buf = x.request();
             if (buf.ndim != 1)
-                throw std::invalid_argument("quantiles: expected a 1D array, got ndim=" +
-                                            std::to_string(buf.ndim));
+            {
+                mixdex::detail::fail<std::invalid_argument>(
+                    "quantiles: expected a 1D array, got ndim=" + std::to_string(buf.ndim));
+            }
             const std::span<const double> values(static_cast<const double*>(buf.ptr),
                                                  static_cast<std::size_t>(buf.size));
             detail::require_finite(values, "quantiles requires finite values");
             if (!std::is_sorted(values.begin(), values.end()))
-                throw std::invalid_argument("quantiles requires sorted values");
+            {
+                mixdex::detail::fail<std::invalid_argument>("quantiles requires sorted values");
+            }
             return quantiles(values, ps, method);
         },
         py::arg("values"),
@@ -202,8 +230,10 @@ void bind_data(py::module_& m) {
           [](py::array_t<double, py::array::c_style | py::array::forcecast> x, NumericType type) {
               auto buf = x.request();
               if (buf.ndim != 1)
-                  throw std::invalid_argument("scale_feature: expected a 1D array, got ndim=" +
-                                              std::to_string(buf.ndim));
+              {
+                  mixdex::detail::fail<std::invalid_argument>(
+                      "scale_feature: expected a 1D array, got ndim=" + std::to_string(buf.ndim));
+              }
               std::span<const double> span(static_cast<const double*>(buf.ptr),
                                            static_cast<size_t>(buf.size));
               return scale_feature(span, type);
@@ -224,11 +254,14 @@ void bind_data(py::module_& m) {
         .def("transform", &Scaler::transform, py::arg("data"))
         .def(
             "transform_rows",
-            [](const Scaler& sc, py::array_t<double, py::array::c_style | py::array::forcecast> X) {
-                if (X.ndim() != 2 || X.shape(1) != sc.n_num())
-                    throw std::invalid_argument("X must be a 2D array with n_num columns");
-                const std::size_t rows = static_cast<std::size_t>(X.shape(0));
-                auto out = sc.transform_rows({X.data(), static_cast<std::size_t>(X.size())}, rows);
+            [](const Scaler& sc, py::array_t<double, py::array::c_style | py::array::forcecast> x) {
+                if (x.ndim() != 2 || x.shape(1) != sc.n_num())
+                {
+                    mixdex::detail::fail<std::invalid_argument>(
+                        "X must be a 2D array with n_num columns");
+                }
+                const std::size_t rows = static_cast<std::size_t>(x.shape(0));
+                auto out = sc.transform_rows({x.data(), static_cast<std::size_t>(x.size())}, rows);
                 py::array_t<double> res({rows, static_cast<std::size_t>(sc.n_num())});
                 std::copy(out.begin(), out.end(), res.mutable_data());
                 return res;

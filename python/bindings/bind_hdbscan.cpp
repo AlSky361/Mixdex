@@ -1,16 +1,14 @@
+/// @file bind_hdbscan.cpp
+
 #include "common.hpp"
 #include "mixdex/algorithms/hdbscan/cond_tree.hpp"
 #include "mixdex/algorithms/hdbscan/glosh.hpp"
 #include "mixdex/algorithms/hdbscan/hdbscan.hpp"
-#include "mixdex/types.hpp"
+#include "mixdex/data/dataset.hpp"
 
 #ifdef MIXDEX_PROFILE_FASTPATH
-namespace mixdex {
-extern long long g_fp_hot_steps, g_fp_reason_multicluster, g_fp_reason_multinonself,
-    g_fp_reason_group_gt2, g_fp_reason_self_unrelated, g_fp_reason_cap_bothbig, g_fp_reason_ok;
-extern long long g_fp_multinonself_edgesum, g_fp_multinonself_sizesum, g_fp_multinonself_count;
-}  // namespace mixdex
-#endif  // MIXDEX_PROFILE_FASTPATH
+#include "../../src/algorithms/hdbscan/cond_tree_internal.hpp"
+#endif
 
 namespace mixdex::pybind {
 using namespace mixdex;
@@ -61,7 +59,7 @@ void bind_hdbscan(py::module_& m) {
             std::vector<CondRow> rows;
             std::vector<double> lambda_birth;
             std::vector<int> final_cluster;
-            int next_cl = n + 1;
+            int next_cl = 0;
 
             build_condensed_tree(mst, n, mcs, core, rows, lambda_birth, next_cl, final_cluster);
 
@@ -102,32 +100,24 @@ void bind_hdbscan(py::module_& m) {
 
 #ifdef MIXDEX_PROFILE_FASTPATH
     m.def("_fp_stats", []() {
+        const auto stats = detail::fast_path_profile(false);
         py::dict d;
-        d["hot_steps"] = mixdex::g_fp_hot_steps;
-        d["multicluster"] = mixdex::g_fp_reason_multicluster;
-        d["multinonself"] = mixdex::g_fp_reason_multinonself;
-        d["group_gt2"] = mixdex::g_fp_reason_group_gt2;
-        d["self_unrelated"] = mixdex::g_fp_reason_self_unrelated;
-        d["cap_bothbig"] = mixdex::g_fp_reason_cap_bothbig;
-        d["ok"] = mixdex::g_fp_reason_ok;
+        d["hot_steps"] = stats.hot_steps;
+        d["multicluster"] = stats.multicluster;
+        d["multinonself"] = stats.multinonself;
+        d["group_gt2"] = stats.group_gt2;
+        d["self_unrelated"] = stats.self_unrelated;
+        d["cap_bothbig"] = stats.cap_bothbig;
+        d["ok"] = stats.ok;
+        const double count = static_cast<double>(stats.multinonself);
         d["multinonself_avg_edges"] =
-            mixdex::g_fp_multinonself_count
-                ? (double)mixdex::g_fp_multinonself_edgesum / mixdex::g_fp_multinonself_count
-                : 0.0;
+            count > 0.0 ? static_cast<double>(stats.nonself_edges) / count : 0.0;
         d["multinonself_avg_size"] =
-            mixdex::g_fp_multinonself_count
-                ? (double)mixdex::g_fp_multinonself_sizesum / mixdex::g_fp_multinonself_count
-                : 0.0;
+            count > 0.0 ? static_cast<double>(stats.cluster_sizes) / count : 0.0;
         return d;
     });
     m.def("_fp_reset", []() {
-        mixdex::g_fp_hot_steps = mixdex::g_fp_reason_multicluster =
-            mixdex::g_fp_reason_multinonself = 0;
-        mixdex::g_fp_reason_group_gt2 = mixdex::g_fp_reason_self_unrelated =
-            mixdex::g_fp_reason_cap_bothbig = 0;
-        mixdex::g_fp_reason_ok = 0;
-        mixdex::g_fp_multinonself_edgesum = mixdex::g_fp_multinonself_sizesum =
-            mixdex::g_fp_multinonself_count = 0;
+        detail::fast_path_profile(true);
     });
 #endif
 }

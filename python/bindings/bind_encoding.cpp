@@ -1,38 +1,91 @@
+/// @file bind_encoding.cpp
+
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+
+#include "../../src/data/record_coordinates.hpp"
 #include "common.hpp"
 #include "mixdex/encoding.hpp"
+#include "mixdex/utils/exceptions.hpp"
 
 namespace mixdex::pybind {
 namespace {
 
 std::string read_label(py::handle value) {
     if (!py::isinstance<py::str>(value))
-        throw std::invalid_argument("categorical labels must be strings");
+    {
+        mixdex::detail::fail<std::invalid_argument>("categorical labels must be strings");
+    }
     return py::cast<std::string>(value);
 }
 
 std::vector<std::string> read_labels(py::iterable values) {
     if (py::isinstance<py::str>(values) || py::isinstance<py::bytes>(values))
-        throw std::invalid_argument("a collection of labels is required");
+    {
+        mixdex::detail::fail<std::invalid_argument>("a collection of labels is required");
+    }
     std::vector<std::string> result;
-    for (auto value : values) result.push_back(read_label(value));
+    for (auto value : values)
+    {
+        result.push_back(read_label(value));
+    }
     return result;
 }
 
 std::vector<std::vector<std::string>> read_sets(py::iterable values) {
     if (py::isinstance<py::str>(values) || py::isinstance<py::bytes>(values))
-        throw std::invalid_argument("a collection of sets is required");
+    {
+        mixdex::detail::fail<std::invalid_argument>("a collection of sets is required");
+    }
     std::vector<std::vector<std::string>> result;
-    for (auto value : values) {
+    for (auto value : values)
+    {
         if (!py::isinstance<py::iterable>(value))
-            throw std::invalid_argument("each set must be a collection of labels");
+        {
+            mixdex::detail::fail<std::invalid_argument>("each set must be a collection of labels");
+        }
         result.push_back(read_labels(py::reinterpret_borrow<py::iterable>(value)));
     }
     return result;
 }
 
+template <class Bit>
+std::string cut_labels(int width, Bit bit) {
+    std::string labels(static_cast<std::size_t>(width), '0');
+    for (Idx i = 0; i < width; ++i)
+    {
+        labels[i] = bit(i) ? '1' : '0';
+    }
+    return labels;
+}
+
+std::string cyclic_labels(std::int64_t position, int half) {
+    if (half < 1 || position < 0 || position >= 2LL * half)
+    {
+        mixdex::detail::fail<std::invalid_argument>("invalid cyclic position or width");
+    }
+    return cut_labels(half, [&](int cut) {
+        return detail::cyclic_bit(position, cut, half);
+    });
+}
+
+std::string ordinal_labels(int rank, int width) {
+    if (width < 1 || rank < 0 || rank > width)
+    {
+        mixdex::detail::fail<std::invalid_argument>("invalid ordinal rank or width");
+    }
+    return cut_labels(width, [&](int cut) {
+        return detail::ordinal_bit(rank, cut);
+    });
+}
+
 }  // namespace
 
 void bind_encoding(py::module_& m) {
+    m.def("_cyclic_labels", &cyclic_labels, py::arg("position"), py::arg("half"));
+    m.def("_ordinal_labels", &ordinal_labels, py::arg("rank"), py::arg("width"));
+
     m.def(
         "canonicalize_category_set",
         [](py::iterable values) {

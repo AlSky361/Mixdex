@@ -1,9 +1,12 @@
+/// @file bind_mst.cpp
+
+#include "../../src/index/bound_diagnostics.hpp"
 #include "common.hpp"
+#include "mixdex/data/dataset.hpp"
 #include "mixdex/index/ball_tree/ball_tree.hpp"
 #include "mixdex/mst/boruvka.hpp"
 #include "mixdex/mst/dt_boruvka.hpp"
 #include "mixdex/mst/mst_compare.hpp"
-#include "mixdex/types.hpp"
 #include "mixdex/utils/graph.hpp"
 
 namespace mixdex::pybind {
@@ -112,38 +115,15 @@ void bind_mst(py::module_& m) {
           &mst_edge_recall,
           py::arg("candidate"),
           py::arg("reference"),
-          "Fraction of candidate's edges also present in reference (as "
-          "unordered pairs, weight-agnostic). Returns 0.0 if reference is "
-          "empty.");
+          "Fraction of distinct reference edges found in candidate. "
+          "Endpoint order and weights are ignored. Returns 0.0 for an empty reference.");
     m.def("check_lb_violations",
           [](const Dataset& data, const std::vector<double>& core, int leaf_size) {
               const BallTree tree = make_core_tree(data, core, leaf_size);
 
-              std::vector<std::tuple<int, int, int, int, double, double>> violations;
-
-              for (int qi = 0; qi < static_cast<int>(tree.nodes().size()); ++qi) {
-                  for (int ri = qi; ri < static_cast<int>(tree.nodes().size()); ++ri) {
-                      const auto& qnode = tree.nodes()[qi];
-                      const auto& rnode = tree.nodes()[ri];
-                      if (!qnode.is_leaf() || !rnode.is_leaf())
-                          continue;
-
-                      double lb = tree.lower_bound_mreach_node(qi, ri);
-
-                      for (int q = qnode.low; q < qnode.high; ++q) {
-                          for (int r = rnode.low; r < rnode.high; ++r) {
-                              int qi_idx = tree.indices()[q];
-                              int ri_idx = tree.indices()[r];
-                              if (qi_idx >= ri_idx)
-                                  continue;
-                              double real = tree.call_metric(qi_idx, ri_idx);
-                              if (real < lb)  // Check the bound directly, without a tolerance.
-                                  violations.emplace_back(qi, ri, qi_idx, ri_idx, lb, real);
-                          }
-                      }
-                  }
-              }
-              return violations;
+              return detail::check_mreach_leaf_bounds(tree, [&](int q, int r) {
+                  return tree.lower_bound_mreach_node(q, r);
+              });
           });
 }
 

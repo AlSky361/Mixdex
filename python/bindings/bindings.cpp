@@ -1,3 +1,5 @@
+/// @file bindings.cpp
+
 // Python entry point; registrations live in bind_*.cpp and share common.hpp.
 #include "common.hpp"
 
