@@ -143,3 +143,52 @@ def test_dbscan_grid_matches_bruteforce(case, min_pts, eps):
 def test_default_leaf_size():
     ds, *_ = _dataset(seed=1)
     assert mixdex.Index(ds).leaf_size == 40
+
+
+def test_leaf_and_internal_bounds_match_node_rows():
+    data, numeric, _ = _dataset(seed=11, n=12, d_num=2, d_cat=2)
+    tree = mixdex.BallTree(data, 2)
+    assert not tree.nodes[tree.root].is_leaf()
+    assert any(node.is_leaf() for node in tree.nodes)
+    for node_id, node in enumerate(tree.nodes):
+        rows = numeric[tree.indices[node.low:node.high]]
+        assert np.array_equal(tree.bbox_lo(node_id), rows.min(axis=0))
+        assert np.array_equal(tree.bbox_hi(node_id), rows.max(axis=0))
+
+
+def test_distance_matrix_matches_mixed_reference():
+    numeric = np.array([[0.0], [1.0], [4.0]])
+    categorical = np.array([[0], [1], [0]], dtype=np.int32)
+    data = make(numeric, categorical)
+    assert np.array_equal(mixdex.distance_matrix(data),
+                          [[0.0, 1.0, 2.0], [1.0, 0.0, 2.0], [2.0, 2.0, 0.0]])
+
+
+def test_single_row_without_features_has_only_core_bound():
+    data = mixdex.Dataset([], [], 1, 0, 0, [], [], [])
+    tree = mixdex.BallTree(data, 1)
+    assert mixdex.distance(data, 0, 0) == 0.0
+    tree.set_core_dist([0.5])
+    assert tree.lower_bound_mreach_node(tree.root, tree.root) == 0.5
+
+
+def test_sparse_categories_match_dense_recoding_and_brute_force():
+    dense = np.array([[2, 0], [2, 1], [1, 0], [0, 1], [0, 0], [1, 1]], dtype=np.int32)
+    codes = np.array([3, 200_001, np.iinfo(np.int32).max - 1], dtype=np.int32)
+    sparse = codes[dense]
+    empty = np.empty((len(dense), 0))
+    dense_data, sparse_data = make(empty, dense), make(empty, sparse)
+
+    for leaf in (1, 2, 8):
+        dense_tree = mixdex.BallTree(dense_data, leaf)
+        sparse_tree = mixdex.BallTree(sparse_data, leaf)
+        assert dense_tree.indices == sparse_tree.indices
+        assert [node.center_idx for node in dense_tree.nodes] == [
+            node.center_idx for node in sparse_tree.nodes
+        ]
+        if leaf < len(dense):
+            ordered = dense[dense_tree.indices, 0]
+            cut = len(dense) // 2
+            assert ordered[:cut].max() <= ordered[cut:].min()
+        brute = mixdex.Index(sparse_data, BF)
+        assert sparse_tree.knn_batch(5) == mixdex.knn_all(brute, 5)

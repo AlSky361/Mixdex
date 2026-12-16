@@ -90,6 +90,28 @@ def test_lof_on_index_same(mixed, method):
     assert mixdex.LOF(idx, 12).scores == mixdex.LOF(ds, 12, method).scores
 
 
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("reuse_index", [False, True])
+def test_lof_rejects_changed_training_dataset(method, reuse_index):
+    numbers = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [4.0, 4.0]])
+    data = make(numbers, np.empty((len(numbers), 0), dtype=np.int32))
+    query = np.array([[0.0, 4.0]])
+    lof = mixdex.LOF(mixdex.Index(data, method), 2) if reuse_index else mixdex.LOF(data, 2, method)
+    training_scores = lof.scores
+    initial = lof.score(query, None)
+
+    data.set_weights([100.0, 1.0])
+    with pytest.raises(RuntimeError, match="refit the model"):
+        lof.score(query, None)
+    assert lof.scores == training_scores
+
+    refit = mixdex.LOF(data, 2, method)
+    assert refit.score(query, None) != initial
+    data.set_weights([0.0, 1.0])
+    with pytest.raises(RuntimeError, match="refit the model"):
+        refit.score(query, None)
+
+
 def test_index_keeps_dataset_alive(mixed):
     Xn, Xc, Qn, Qc, labels, _ = mixed
     idx = mixdex.Index(make(Xn, Xc))  # Keep a temporary Dataset alive through its index.
@@ -99,6 +121,7 @@ def test_index_keeps_dataset_alive(mixed):
     del idx
     gc.collect()
     assert len(lof.scores) == len(Xn)
+    assert len(lof.score(Qn, Qc)) == len(Qn)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -165,3 +188,38 @@ def test_find_k_connected_matches_definition(n, n_clusters, separation, k_max, m
     p.p_cat, p.cardinality, p.seed = 0.3, 8, 3
     ds = mixdex.make_synthetic(p).dataset
     assert mixdex.find_k_connected(ds, 5, k_max, method) == _reference_k_connected(ds, method, 5, k_max)
+
+
+def test_knn_node_profiling_is_opt_in():
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    script = """
+import mixdex
+
+data = mixdex.Dataset([0.0, 1.0, 2.0], [], 3, 1, 0,
+                      [mixdex.FeatureType.Numeric],
+                      [mixdex.NumericType.Continuous], ["x"])
+index = mixdex.Index(data, leaf_size=1)
+mixdex._knn_nodes_reset()
+assert mixdex._knn_nodes_visited() == 0
+assert mixdex.knn(index, 0, 1) == [(1, 1.0)]
+assert mixdex._knn_nodes_visited() > 0
+mixdex._knn_nodes_reset()
+assert mixdex._knn_nodes_visited() == 0
+"""
+    module_dir = Path(mixdex.__file__).resolve().parent
+    environment = dict(os.environ, MIXDEX_PROFILE_KNN="1", PYTHONPATH=str(module_dir))
+    result = subprocess.run([sys.executable, "-c", script], cwd=module_dir, env=environment,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_synthetic_single_cluster_ignores_density_imbalance():
+    params = mixdex.SyntheticParams()
+    params.n = 12
+    params.n_clusters = 1
+    params.cluster_density = 2.0
+    assert mixdex.make_synthetic(params).dataset.n_rows() == 12

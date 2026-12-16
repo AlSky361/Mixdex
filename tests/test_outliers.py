@@ -4,13 +4,14 @@ import pytest
 from sklearn.neighbors import LocalOutlierFactor
 
 import mixdex
-from helpers import METHODS, distance_np, make
+from helpers import METHODS, distance_np, make, three_clusters
+
 
 @pytest.fixture(scope="module")
 def data():
     rng = np.random.default_rng(0)
     n = 300
-    Xn = np.vstack([rng.normal(c, 0.4, (n // 3, 2)) for c in ([0, 0], [3, 0], [0, 3])])
+    Xn = three_clusters(rng, n // 3, 0.4)
     Xc = rng.integers(0, 3, (n, 2)).astype(np.int32)
     Xn[:5] += rng.normal(0, 4, (5, 2))  # Include a few outliers.
     Qn = rng.normal(1.5, 2.0, (40, 2))
