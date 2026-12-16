@@ -6,6 +6,7 @@ import random
 import numpy as np
 import pytest
 import mixdex
+from helpers import rehash_snapshot
 from mixdex_preprocessing import Imputer
 from mixdex_catalog import CatalogSnapshot
 
@@ -149,9 +150,7 @@ def test_snapshot_fits_before_duplicate_merging_and_rejects_changed_parameters(t
     s.save(path)
     envelope = json.loads(path.read_text())
     envelope['payload']['transform']['imputation']['categorical_fill'] = ['a']
-    from mixdex_catalog import _json
-    import hashlib
-    envelope['sha256'] = hashlib.sha256(_json(envelope['payload']).encode()).hexdigest()
+    rehash_snapshot(envelope)
     path.write_text(json.dumps(envelope))
     with pytest.raises(ValueError, match='preprocessing'):
         CatalogSnapshot.load(path)
@@ -176,3 +175,12 @@ def test_snapshot_distance_matches_independent_completed_data_oracle():
             expected.append((id_, (numeric + (qc[0] != b[0]) + jac)/4))
         expected.sort(key=lambda item: (item[1], item[0]))
         assert s.search(raw_n, raw_c)['items'] == expected
+
+
+def test_imputer_rejects_invalid_construction():
+    with pytest.raises(TypeError, match="use Imputer.fit"):
+        Imputer()
+    with pytest.raises(ValueError, match="at least one feature"):
+        Imputer.fit()
+    with pytest.raises(ValueError, match="numbers or None"):
+        Imputer.fit([[False], [1.0]])
