@@ -1,13 +1,21 @@
+/// @file ball_tree.cpp
+
 // Method references: docs/references.md#spanning-trees-and-dual-tree-search
 #include "mixdex/index/ball_tree/ball_tree.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <limits>
 #include <numeric>
+#include <unordered_map>
+#include <utility>
 
 #include "mixdex/density/mreach/mreach.hpp"
 #include "mixdex/distance.hpp"
+#include "mixdex/utils/aliases.hpp"
+#include "mixdex/utils/checked_arithmetic.hpp"
 #include "mixdex/utils/constants.hpp"
+#include "mixdex/utils/exceptions.hpp"
 
 using namespace mixdex::constants;
 
@@ -16,13 +24,15 @@ namespace {
 
 bool best_num_axis_scored(const Dataset& data,
                           const std::vector<int>& idx,
-                          int low,
-                          int high,
+                          Idx low,
+                          Idx high,
                           int* out_axis,
                           double* out_score) {
     const int n_num = data.n_num();
     if (n_num == 0)
+    {
         return false;
+    }
     const int n = high - low;
     const double pair_count = static_cast<double>(n) * (n - 1) / 2.0;
 
@@ -31,23 +41,27 @@ bool best_num_axis_scored(const Dataset& data,
 
     std::vector<double> vals(n);
 
-    for (int k = 0; k < n_num; ++k) {
+    for (Idx k = 0; k < n_num; ++k)
+    {
         auto col = data.col_num_span(k);
 
-        for (int i = 0; i < n; ++i) {
+        for (Idx i = 0; i < n; ++i)
+        {
             vals[i] = col[idx[low + i]];
         }
         std::sort(vals.begin(), vals.end());
 
         double pairwise_sum = 0.0;
-        for (int m = 1; m <= n; ++m) {
+        for (int m = 1; m <= n; ++m)
+        {
             pairwise_sum += (2.0 * m - n - 1) * vals[m - 1];
         }
 
         double w_k = data.has_weights() ? data.weight(k) : 1.0;
-        double score = (pair_count > 0.0) ? (w_k * pairwise_sum / pair_count) : 0.0;
+        double score = w_k * pairwise_sum / pair_count;
 
-        if (score > best_score) {
+        if (score > best_score)
+        {
             best_score = score;
             best_axis = k;
         }
@@ -58,135 +72,197 @@ bool best_num_axis_scored(const Dataset& data,
     return true;
 }
 
-bool best_oth_axis_scored(const Dataset& data,
+constexpr std::size_t kSmallCodeRange = 32;
+
+struct CategoryStats {
+    Count equal_pairs{0};
+    Code mode{0};
+    int max_count{0};
+
+    void add(Code code, int count) noexcept {
+        if (count == 0)
+        {
+            return;
+        }
+        const Count frequency = static_cast<Count>(count);
+        equal_pairs += frequency * (frequency - 1) / 2;
+        if (count > max_count || (count == max_count && code < mode))
+        {
+            max_count = count;
+            mode = code;
+        }
+    }
+};
+
+template <class Counts>
+void count_categories(StridedSpan<Code> column, std::span<const int> rows, Counts& counts) {
+    for (Idx row : rows)
+    {
+        ++counts[column[row]];
+    }
+}
+
+class CategoryHistogram {
+public:
+    CategoryStats summarize(StridedSpan<Code> column,
+                            std::span<const int> rows,
+                            std::size_t code_range) {
+        if (rows.size() == 1)
+        {
+            return {0, column[rows.front()], 1};
+        }
+        CategoryStats stats;
+        if (code_range <= std::max(rows.size(), kSmallCodeRange))
+        {
+            dense_.assign(code_range, 0);
+            count_categories(column, rows, dense_);
+            for (std::size_t i = 0; i < dense_.size(); ++i)
+            {
+                stats.add(static_cast<Code>(i), dense_[i]);
+            }
+        }
+        else
+        {
+            sparse_.clear();
+            sparse_.reserve(rows.size());
+            count_categories(column, rows, sparse_);
+            for (const auto& [code, count] : sparse_)
+            {
+                stats.add(code, count);
+            }
+        }
+        return stats;
+    }
+
+private:
+    std::vector<int> dense_;
+    std::unordered_map<Code, int> sparse_;
+};
+
+bool best_cat_axis_scored(const Dataset& data,
                           const std::vector<int>& idx,
-                          int low,
-                          int high,
+                          Idx low,
+                          Idx high,
                           int* out_axis,
                           double* out_score) {
     const int n_cat = data.n_cat();
     if (n_cat == 0)
+    {
         return false;
-    const int n = high - low;
+    }
+    const auto rows = std::span<const int>(idx).subspan(low, high - low);
+    const Count n = rows.size();
+    const Count pair_count = n * (n - 1) / 2;
     const int n_num = data.n_num();
 
-    int best_axis = -1;
+    int best_axis = 0;
     double best_score = -1.0;
+    CategoryHistogram histogram;
 
-    std::vector<int> counts;
-    for (int k = 0; k < n_cat; ++k) {
-        auto col = data.col_cat_span(k);
-        std::size_t card = data.categories_size(k);
-        counts.assign(card, 0);
-        for (int i = low; i < high; ++i) {
-            int c = col[idx[i]];
-            if (c >= 0 && static_cast<std::size_t>(c) < card)
-                counts[static_cast<std::size_t>(c)]++;
-        }
-
-        double gini = 1.0;
-        for (int c : counts) {
-            double p = static_cast<double>(c) / n;
-            gini -= p * p;
-        }
+    for (Idx k = 0; k < n_cat; ++k)
+    {
+        const auto stats = histogram.summarize(data.col_cat_span(k), rows, data.categories_size(k));
+        // Two orders per unequal pair, among n squared ordered draws.
+        const double gini =
+            2.0 * static_cast<double>(pair_count - stats.equal_pairs) / static_cast<double>(n * n);
 
         double w_k = data.has_weights() ? data.weight(n_num + k) : 1.0;
         double score = w_k * gini;
 
-        if (score > best_score) {
+        if (score > best_score)
+        {
             best_score = score;
             best_axis = k;
         }
     }
 
-    if (best_axis < 0)
-        return false;
-
     *out_axis = best_axis;
     *out_score = best_score;
     return true;
-}
-
-void fill_cat_present(
-    const Dataset& data, const std::vector<int>& idx, BallTree::Node& node, int low, int high) {
-    node.cat_present.build(data, idx, low, high);
 }
 
 void fill_bbox(const Dataset& data,
                const std::vector<int>& idx,
                std::span<double> node_lo,
                std::span<double> node_hi,
-               int low,
-               int high) {
+               Idx low,
+               Idx high) {
     const int n_num = data.n_num();
 
-    for (int k = 0; k < n_num; ++k) {
+    for (Idx k = 0; k < n_num; ++k)
+    {
         auto col = data.col_num_span(k);
         double mn = col[idx[low]];
         double mx = mn;
-        for (int i = low + 1; i < high; ++i) {
+        for (Idx i = low + 1; i < high; ++i)
+        {
             double v = col[idx[i]];
             if (v < mn)
+            {
                 mn = v;
+            }
             if (v > mx)
+            {
                 mx = v;
+            }
         }
         node_lo[k] = mn;
         node_hi[k] = mx;
     }
 }
 
-int find_center(const Dataset& data, const std::vector<int>& idx, int low, int high) {
+int find_center(const Dataset& data, const std::vector<int>& idx, Idx low, Idx high) {
     const int n_num = data.n_num();
     const int n_cat = data.n_cat();
 
     const int n = high - low;
 
     std::vector<double> mean(n_num, 0.0);
-    for (int i = low; i < high; ++i) {
+    for (Idx i = low; i < high; ++i)
+    {
         auto row = data.row_num_span(idx[i]);
-        for (int k = 0; k < n_num; ++k) mean[k] += row[k];
-    }
-    for (double& v : mean) v /= n;
-
-    std::vector<int> mode(n_cat, -1);
-    std::vector<int> counts;
-
-    for (int k = 0; k < n_cat; ++k) {
-        auto col = data.col_cat_span(k);
-        counts.assign(data.categories_size(k), 0);
-
-        if (counts.empty())
-            continue;
-
-        for (int i = low; i < high; ++i) {
-            int c = col[idx[i]];
-            if (c >= 0 && static_cast<std::size_t>(c) < counts.size())
-                counts[static_cast<std::size_t>(c)]++;
+        for (Idx k = 0; k < n_num; ++k)
+        {
+            mean[k] += row[k];
         }
-        int best = 0;
-        for (std::size_t c = 1; c < counts.size(); ++c)
-            if (counts[c] > counts[static_cast<std::size_t>(best)])
-                best = static_cast<int>(c);
-
-        mode[k] = best;
+    }
+    for (double& v : mean)
+    {
+        v /= n;
     }
 
-    int best_pt = idx[low];
+    std::vector<Code> mode(n_cat);
+    CategoryHistogram histogram;
+    const auto rows = std::span<const int>(idx).subspan(low, n);
+    for (Idx k = 0; k < n_cat; ++k)
+    {
+        mode[k] = histogram.summarize(data.col_cat_span(k), rows, data.categories_size(k)).mode;
+    }
+
+    Idx best_pt = idx[low];
     double best_dist = kInf;
 
-    for (int i = low; i < high; ++i) {
+    for (Idx i = low; i < high; ++i)
+    {
         auto row = data.row_num_span(idx[i]);
         double d = 0.0;
 
-        for (int k = 0; k < n_num; ++k) d += data.weight(k) * std::abs(row[k] - mean[k]);
+        for (Idx k = 0; k < n_num; ++k)
+        {
+            d += data.weight(k) * std::abs(row[k] - mean[k]);
+        }
 
         auto oth = data.row_cat_span(idx[i]);
-        for (int k = 0; k < n_cat; ++k)
+        for (Idx k = 0; k < n_cat; ++k)
+        {
             if (oth[k] != mode[k])
+            {
                 d += data.weight(n_num + k);
+            }
+        }
 
-        if (d < best_dist) {
+        if (d < best_dist)
+        {
             best_dist = d;
             best_pt = idx[i];
         }
@@ -202,7 +278,8 @@ void merge_bbox(std::span<double> parent_lo,
                 std::span<const double> right_lo,
                 std::span<const double> right_hi) {
     const int n_num = static_cast<int>(left_lo.size());
-    for (int k = 0; k < n_num; ++k) {
+    for (Idx k = 0; k < n_num; ++k)
+    {
         parent_lo[k] = std::min(left_lo[k], right_lo[k]);
         parent_hi[k] = std::max(left_hi[k], right_hi[k]);
     }
@@ -216,10 +293,10 @@ void merge_cat_present(BallTree::Node& parent,
 
 }  // namespace
 
-int BallTree::build(int low, int high) {
-    if (nodes_.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()))
-        throw std::length_error("BallTree: node count exceeds int capacity");
-    const int ni = static_cast<int>(nodes_.size());
+int BallTree::build(Idx low, Idx high) {
+    const Idx ni =
+        detail::checked_index_size(nodes_.size() + 1, "BallTree: node count exceeds int capacity") -
+        1;
     nodes_.push_back(Node{});
     nodes_[ni].low = low;
     nodes_[ni].high = high;
@@ -227,36 +304,45 @@ int BallTree::build(int low, int high) {
     const int n_num = static_cast<int>(data_.n_num());
     bbox_lo_flat_.resize(bbox_lo_flat_.size() + n_num);
     bbox_hi_flat_.resize(bbox_hi_flat_.size() + n_num);
-    std::span<double> node_lo(bbox_lo_flat_.data() + static_cast<std::size_t>(ni) * n_num, n_num);
-    std::span<double> node_hi(bbox_hi_flat_.data() + static_cast<std::size_t>(ni) * n_num, n_num);
 
-    const int center = find_center(data_, indices_, low, high);
-    nodes_[ni].center_idx = center;
+    if (has_diagnostics())
+    {
+        const Idx center = find_center(data_, indices_, low, high);
+        nodes_[ni].center_idx = center;
 
-    double radius_num = 0.0;
-    for (int i = low; i < high; ++i) {
-        double d_num = distance_num_partial(data_, center, indices_[i]);
-        if (d_num > radius_num)
-            radius_num = d_num;
+        double radius_num = 0.0;
+        for (Idx i = low; i < high; ++i)
+        {
+            double d_num = distance_num_partial(data_, center, indices_[i]);
+            if (d_num > radius_num)
+            {
+                radius_num = d_num;
+            }
+        }
+        nodes_[ni].radius_num = radius_num;
     }
-    nodes_[ni].radius_num = radius_num;
-
-    fill_bbox(data_, indices_, node_lo, node_hi, low, high);
-    fill_cat_present(data_, indices_, nodes_[ni], low, high);
 
     if (high - low <= leaf_size_)
+    {
+        const auto offset = static_cast<std::size_t>(ni) * n_num;
+        auto node_lo = std::span<double>(bbox_lo_flat_).subspan(offset, n_num);
+        auto node_hi = std::span<double>(bbox_hi_flat_).subspan(offset, n_num);
+        fill_bbox(data_, indices_, node_lo, node_hi, low, high);
+        nodes_[ni].cat_present.build(data_, indices_, low, high, has_diagnostics());
         return ni;
+    }
 
     const int mid = low + (high - low) / 2;
 
     int num_axis = 0, cat_axis = 0;
     double num_score = -1.0, cat_score = -1.0;
     bool has_num = best_num_axis_scored(data_, indices_, low, high, &num_axis, &num_score);
-    bool has_cat = best_oth_axis_scored(data_, indices_, low, high, &cat_axis, &cat_score);
+    bool has_cat = best_cat_axis_scored(data_, indices_, low, high, &cat_axis, &cat_score);
 
     bool use_num = has_num && (!has_cat || num_score >= cat_score);
 
-    if (use_num) {
+    if (use_num)
+    {
         auto col = data_.col_num_span(num_axis);
         std::nth_element(indices_.begin() + low,
                          indices_.begin() + mid,
@@ -264,7 +350,10 @@ int BallTree::build(int low, int high) {
                          [&](int a, int b) {
                              return col[a] < col[b];
                          });
-    } else if (has_cat) {
+    }
+    else
+    {
+        assert(has_cat);  // Distinct rows in an internal node require a feature.
         auto col = data_.col_cat_span(cat_axis);
         std::nth_element(indices_.begin() + low,
                          indices_.begin() + mid,
@@ -274,8 +363,8 @@ int BallTree::build(int low, int high) {
                          });
     }
 
-    const int left_ni = build(low, mid);
-    const int right_ni = build(mid, high);
+    const Idx left_ni = build(low, mid);
+    const Idx right_ni = build(mid, high);
 
     std::span<double> parent_lo(bbox_lo_flat_.data() + static_cast<std::size_t>(ni) * n_num, n_num);
     std::span<double> parent_hi(bbox_hi_flat_.data() + static_cast<std::size_t>(ni) * n_num, n_num);
@@ -294,13 +383,34 @@ int BallTree::build(int low, int high) {
     return ni;
 }
 
-BallTree::BallTree(const Dataset& data, int leaf_size) : data_(data), leaf_size_(leaf_size) {
+BallTree::BallTree(BallTree&& other) noexcept :
+    data_(other.data_), leaf_size_(other.leaf_size_), summaries_(other.summaries_) {
+    std::swap(metric_type_, other.metric_type_);
+    std::swap(root_, other.root_);
+    indices_.swap(other.indices_);
+    nodes_.swap(other.nodes_);
+    mreach_nodes_.swap(other.mreach_nodes_);
+    bbox_lo_flat_.swap(other.bbox_lo_flat_);
+    bbox_hi_flat_.swap(other.bbox_hi_flat_);
+    core_copy_.swap(other.core_copy_);
+}
+
+BallTree::BallTree(const Dataset& data, int leaf_size, Summaries summaries) :
+    data_(data), leaf_size_(leaf_size), summaries_(summaries) {
+    if (summaries != Summaries::Full && summaries != Summaries::SearchOnly)
+    {
+        mixdex::detail::fail<std::invalid_argument>("BallTree: unknown summary policy");
+    }
     if (leaf_size <= 0)
-        throw std::invalid_argument("BallTree: leaf_size <= 0");
+    {
+        mixdex::detail::fail<std::invalid_argument>("BallTree: leaf_size <= 0");
+    }
 
     const int n = data.n_rows();
     if (n == 0)
+    {
         return;
+    }
 
     indices_.resize(n);
     std::iota(indices_.begin(), indices_.end(), 0);
@@ -311,8 +421,9 @@ BallTree::BallTree(const Dataset& data, int leaf_size) : data_(data), leaf_size_
         std::min(kTreeNodesPerLeafBound * n_leaves + kTreeNodesReserveSlack,
                  static_cast<std::size_t>(std::numeric_limits<int>::max()));
     nodes_.reserve(max_nodes);
-    bbox_lo_flat_.reserve(static_cast<std::size_t>(max_nodes) * n_num);
-    bbox_hi_flat_.reserve(static_cast<std::size_t>(max_nodes) * n_num);
+    const auto bbox_size = detail::checked_size_product(max_nodes, static_cast<std::size_t>(n_num));
+    bbox_lo_flat_.reserve(bbox_size);
+    bbox_hi_flat_.reserve(bbox_size);
 
     root_ = build(0, n);
 }
