@@ -95,3 +95,12 @@ def test_extreme_weights_keep_tree_queries_and_bounds_consistent(leaf):
     result = mx.dt_boruvka(data, core, leaf)
     assert len(result) == 23
     assert sorted(edge.w for edge in result) == sorted(edge.w for edge in full)
+
+
+def test_reciprocal_overflow_preserves_existing_weights():
+    data = dataset([[0.0], [3.0]])
+    data.set_weights([2.0])
+    with pytest.raises(mx.InvalidArgument, match="no finite reciprocal"):
+        data.set_weights([math.ulp(0.0)])
+    assert data.weight(0) == 2.0
+    assert mx.distance(data, 0, 1) == 3.0

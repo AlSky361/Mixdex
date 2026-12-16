@@ -144,3 +144,63 @@ def test_balltree_owns_python_dataset_lifetime_and_validates_core():
     del tree
     gc.collect()
     assert reference() is None
+
+
+def test_size_bounds_for_interleaved_set_columns():
+    codes = np.array([[0, 0, 0], [1, 1, 1], [2, 0, 2], [3, 1, 3]], dtype=np.int32)
+    data = make(np.empty((4, 0)), codes)
+    data.set_category_sets(2, [[1, 2], [3, 4], [], [4]])
+    data.set_category_sets(0, [[], [0], [1, 2, 3], [2, 3]])
+    data.set_weights([0.7, 0.8, 2.1])
+    tree = mixdex.BallTree(data, 1)
+    columns = [[set(), {0}, {1, 2, 3}, {2, 3}], [{1, 2}, {3, 4}, set(), {4}]]
+    groups = [tree.indices[n.low:n.high] for n in tree.nodes]
+
+    def candidates(rows, column):
+        sets = [column[i] for i in rows]
+        sizes = list(map(len, sets))
+        members = set.union(*sets)
+        return [set(x) for n in range(min(sizes), max(sizes) + 1)
+                for x in itertools.combinations(members, n)]
+
+    def gap(left, right, column):
+        return min(len(a ^ b) / len(a | b) if a or b else 0.0
+                   for a in candidates(left, column) for b in candidates(right, column))
+
+    def expected(left, right):
+        mismatch = set(codes[left, 1]).isdisjoint(codes[right, 1])
+        return (0.7 * gap(left, right, columns[0]) + 0.8 * mismatch
+                + 2.1 * gap(left, right, columns[1])) / 3.6
+
+    for i, j in itertools.product(range(4), range(len(groups))):
+        assert tree.lower_bound(i, j) == pytest.approx(expected([i], groups[j]))
+    tree.set_core_dist([0.] * 4)
+    for i, left in enumerate(groups):
+        for j, right in enumerate(groups):
+            bound = tree.lower_bound_mreach_node(i, j)
+            assert bound == pytest.approx(expected(left, right))
+            assert bound <= min(mixdex.distance(data, a, b) for a in left for b in right)
+
+
+@pytest.mark.parametrize("last", [63, 64, 2**31 - 1])
+def test_member_mask_limits(last):
+    data = make(np.empty((3, 0)), np.arange(3, dtype=np.int32)[:, None])
+    data.set_category_sets(0, [[0], [last], list(range(65))])
+    tree = mixdex.BallTree(data, 1)
+    leaves = {tree.indices[n.low]: i for i, n in enumerate(tree.nodes) if n.high == n.low + 1}
+    expected = 1.0 if last == 63 else 0.0
+    assert tree.lower_bound(1, leaves[0]) == expected
+    assert tree.lower_bound(0, leaves[1]) == expected
+    assert tree.lower_bound(2, leaves[0]) == 64 / 65
+    tree.set_core_dist([0.] * 3)
+    assert tree.lower_bound_mreach_node(leaves[0], leaves[1]) == expected
+    assert tree.lower_bound_mreach_node(leaves[0], leaves[2]) == 64 / 65
+
+
+def test_unrestricted_mask_keeps_tracking_sizes():
+    data = make(np.empty((3, 0)), np.arange(3, dtype=np.int32)[:, None])
+    data.set_category_sets(0, [[64], [], [1, 2, 3]])
+    tree = mixdex.BallTree(data, 3)
+    for i in range(3):
+        assert tree.lower_bound(i, tree.root) == 0.0
+        assert tree.knn(i, 2) == mixdex.knn(data, i, 2, mixdex.SearchMethod.BruteForce, 3)

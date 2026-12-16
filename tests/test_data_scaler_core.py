@@ -10,27 +10,13 @@ import mixdex
 
 # Dataset validation
 
-def _feats(Xn, Xc):
-    nf, of = [], []
-    for k in range(Xn.shape[1]):
-        f = mixdex.NumFeature()
-        f.array = Xn[:, k].tolist()
-        f.type = mixdex.NumericType.Continuous
-        nf.append(f)
-    for k in range(Xc.shape[1]):
-        f = mixdex.CategoricalFeature()
-        f.encoded = [int(v) for v in Xc[:, k]]
-        of.append(f)
-    return nf, of, [f"f{i}" for i in range(Xn.shape[1] + Xc.shape[1])]
-
-
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
 def test_nonfinite_numeric_rejected(bad):
     rng = np.random.default_rng(0)
     Xn = rng.normal(size=(30, 3))
     Xn[7, 2] = bad
     with pytest.raises(mixdex.InvalidArgument, match="row 7, numeric feature 2"):
-        mixdex.Dataset(*_feats(Xn, np.zeros((30, 0), dtype=np.int32)))
+        make(Xn, np.zeros((30, 0), dtype=np.int32))
 
 
 def test_negative_category_code_rejected():
@@ -38,7 +24,7 @@ def test_negative_category_code_rejected():
     Xc = rng.integers(0, 3, (30, 2)).astype(np.int32)
     Xc[11, 1] = -1
     with pytest.raises(mixdex.InvalidArgument, match="row 11, categorical feature 1"):
-        mixdex.Dataset(*_feats(np.zeros((30, 0)), Xc))
+        make(np.zeros((30, 0)), Xc)
 
 
 def test_single_pass_reports_all_violations_at_once():
@@ -49,7 +35,7 @@ def test_single_pass_reports_all_violations_at_once():
     Xc = rng.integers(0, 3, (30, 1)).astype(np.int32)
     Xc[5, 0] = -2
     with pytest.raises(mixdex.InvalidArgument) as e:
-        mixdex.Dataset(*_feats(Xn, Xc))
+        make(Xn, Xc)
     msg = str(e.value)
     assert ("numeric values: count=2" in msg
             and "row 3, numeric feature 0" in msg)  # Both NaN and infinity are reported.
@@ -292,3 +278,80 @@ def test_streaming_kth_distance_matches_numpy(cdata, method):
     np.fill_diagonal(D, np.inf)
     for k in (1, 7, 25):
         assert np.allclose(mixdex.knn_outlier_scores(ds, k, method), np.sort(D, axis=1)[:, k - 1])
+
+
+@pytest.mark.parametrize(
+    "kwargs,diagnostic",
+    [
+        (dict(n=0), "n must be positive"),
+        (dict(d_num=0), "at least one feature"),
+        (dict(p_cat=-0.1), "p_cat"),
+        (dict(p_cat=1.1), "p_cat"),
+        (dict(cardinality=1), "cardinality"),
+        (dict(cluster_density=0.5), "cluster_density"),
+        (dict(elongation=0.5), "elongation"),
+        (dict(n_clusters=0), "n_clusters"),
+    ],
+)
+def test_synthetic_rejects_invalid_parameters(kwargs, diagnostic):
+    with pytest.raises(mixdex.InvalidArgument, match=diagnostic):
+        mixdex.synth(**kwargs)
+
+
+def test_synthetic_imbalanced_and_categorical_only():
+    params = mixdex.SyntheticParams(n=13, n_clusters=3, cluster_density=2.0,
+                                    p_cat=0.5, cat_separation=1.0, elongation=2.0)
+    result = mixdex.make_synthetic(params)
+    assert np.bincount(result.true_labels).tolist() == [6, 3, 4]
+    assert "SyntheticParams(n=13" in repr(params)
+    categorical = mixdex.synth(n=12, d_num=0, p_cat=1.0, cardinality=12)
+    assert categorical.dataset.n_num() == 0
+    assert categorical.dataset.n_cat() == 1
+    assert sorted(categorical.dataset.cat_data()) == list(range(12))
+
+
+def test_ranks_and_shapes_of_numpy_inputs():
+    with pytest.raises(mixdex.InvalidArgument, match="quantiles: expected a 1D array"):
+        mixdex.quantiles([[0.0, 1.0]], [0.5], mixdex.QuantileMethod.InvertedCDF)
+    with pytest.raises(mixdex.InvalidArgument, match="scale_feature: expected a 1D array"):
+        mixdex.scale_feature([[0.0, 1.0]], mixdex.NumericType.Continuous)
+
+    data = make(np.array([[0.0], [1.0]]), np.empty((2, 0), dtype=np.int32))
+    scaler = mixdex.Scaler.fit(data)
+    for bad in ([0.0], [[0.0, 1.0]]):
+        with pytest.raises(mixdex.InvalidArgument, match="2D array with n_num columns"):
+            scaler.transform_rows(bad)
+
+
+def test_scale_preserves_explicit_weights():
+    data = make(np.array([[0.0], [1.0], [3.0]]), np.array([[0], [1], [0]], dtype=np.int32))
+    data.set_weights([2.0, 3.0])
+    scaled = mixdex.scale(data)
+    assert [scaled.weight(i) for i in range(2)] == [2.0, 3.0]
+    assert scaled.cat_data() == data.cat_data()
+    assert scaled.n_rows() == data.n_rows()
+
+
+def test_empty_input_contracts_for_core_and_scale():
+    with pytest.raises(mixdex.InvalidArgument, match="empty feature"):
+        mixdex.scale_feature([], mixdex.NumericType.Continuous)
+    data = mixdex.Dataset()
+    with pytest.raises(mixdex.InvalidArgument, match="m_pts"):
+        mixdex.core_distances(data, 0)
+    assert mixdex.core_distances(data, 1) == []
+    assert mixdex.DensityHierarchy(data, 1, EXACT, BT).core_distances == []
+
+
+@pytest.mark.parametrize("density,sizes", [(1.01, [98, 1, 1]), (1e6, [1, 49, 50])])
+def test_synthetic_nonempty_clusters(density, sizes):
+    result = mixdex.synth(n=100, n_clusters=3, cluster_density=density)
+    assert np.bincount(result.true_labels).tolist() == sizes
+
+
+@pytest.mark.parametrize("kwargs,reason", [
+    (dict(n=3, n_clusters=5), "n_clusters"),
+    (dict(n=5, d_num=2, p_cat=1.0, cardinality=2), "distinct categorical rows"),
+])
+def test_synthetic_infeasible_parameters(kwargs, reason):
+    with pytest.raises(mixdex.InvalidArgument, match=rf"{reason}.* \[synthetic\.cpp:[1-9]\d*\]$"):
+        mixdex.synth(**kwargs)

@@ -36,3 +36,19 @@ def test_near_duplicates_do_not_break_clustering():
     ds = mixdex.scale(make(X, _cat0(len(X))))
     d = mixdex.distance(ds, 0, 60)
     assert 0.0 < d < 1e-9
+
+
+def test_distinct_numeric_rows_with_equal_hashes_are_retained():
+    # These bit patterns collide under the documented SplitMix64 row fold.
+    values = np.array([[0.0, 2.0], [1.0, float.fromhex("0x1.76b62c0ee2042p-336")]])
+    data = make(values, _cat0(2))
+    assert data.n_rows() == 2
+    assert mixdex.distance(data, 0, 1) > 0
+
+
+def test_distinct_categorical_rows_with_equal_hashes_are_retained():
+    # Two distinct tuples with the same hash, differing in both category codes.
+    categories = np.array([[178118, 0], [136316, 1325239607]], dtype=np.int32)
+    data = make(np.empty((2, 0)), categories)
+    assert data.n_rows() == 2
+    assert mixdex.distance(data, 0, 1) == 1

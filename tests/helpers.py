@@ -1,4 +1,6 @@
 """Shared test helpers."""
+import hashlib
+import json
 import math
 
 import numpy as np
@@ -18,20 +20,18 @@ def _numeric_ds(X):
     )
 
 
+def three_clusters(rng, rows_per_cluster, std):
+    """Sample three Gaussian clusters in a fixed order."""
+    centers = ([0, 0], [3, 0], [0, 3])
+    return np.vstack([rng.normal(center, std, (rows_per_cluster, 2)) for center in centers])
+
+
 def _mixed_ds(seed=1, n=450):
     rng = np.random.default_rng(seed)
-    X = np.vstack([rng.normal(c, 0.4, (n // 3, 2)) for c in ([0, 0], [3, 0], [0, 3])])
+    X = three_clusters(rng, n // 3, 0.4)
     cat = np.repeat([0, 1, 2], n // 3)
     cat = np.where(rng.random(n) < 0.15, rng.integers(0, 3, n), cat)
-    nf = []
-    for k in range(2):
-        f = mixdex.NumFeature()
-        f.array = X[:, k].tolist()
-        f.type = mixdex.NumericType.Continuous
-        nf.append(f)
-    of = mixdex.CategoricalFeature()
-    of.encoded = [int(c) for c in cat]
-    return mixdex.Dataset(nf, [of], ["a", "b", "c"])
+    return make(X, cat[:, None], names=["a", "b", "c"])
 
 
 def _distance_matrix(ds):
@@ -39,11 +39,9 @@ def _distance_matrix(ds):
     return np.array([[mixdex.distance(ds, i, j) for j in range(n)] for i in range(n)])
 
 
-
-
 def unique_lattice_rows(rng, n, dn, dc, slack=1.5, max_tries=20):
     """Generate distinct lattice rows with frequent coordinate and distance ties.
-    
+
     Choose the alphabet from n and dimension so there are enough unique rows
     without making ties artificially rare."""
     d = dn + dc
@@ -67,7 +65,7 @@ def unique_lattice_rows(rng, n, dn, dc, slack=1.5, max_tries=20):
     raise RuntimeError(f"unique_lattice_rows: could not generate {n} unique rows for d={d}")
 
 
-def make(Xn, Xc):
+def make(Xn, Xc, *, names=None):
     """Build a Dataset from numeric and categorical matrices."""
     nf, of = [], []
     for k in range(Xn.shape[1]):
@@ -79,7 +77,9 @@ def make(Xn, Xc):
         f = mixdex.CategoricalFeature()
         f.encoded = [int(v) for v in Xc[:, k]]
         of.append(f)
-    return mixdex.Dataset(nf, of, [f"f{i}" for i in range(Xn.shape[1] + Xc.shape[1])])
+    if names is None:
+        names = [f"f{i}" for i in range(Xn.shape[1] + Xc.shape[1])]
+    return mixdex.Dataset(nf, of, names)
 
 
 def distance_np(Qn, Qc, Xn, Xc):
@@ -97,3 +97,11 @@ EXACT = mixdex.MSTMode.Exact
 APPROX = mixdex.MSTMode.Approximate
 BT = mixdex.SearchMethod.BallTree
 BF = mixdex.SearchMethod.BruteForce
+
+
+def rehash_snapshot(envelope):
+    """Update the checksum after deliberately editing a snapshot payload."""
+    canonical = json.dumps(
+        envelope["payload"], ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    )
+    envelope["sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
