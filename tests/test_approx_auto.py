@@ -49,9 +49,30 @@ def test_auto_impossible_for_tiny_n():
         labels(ds)
 
 
+def test_explicit_k_opt_rejects_disconnected_graph():
+    coordinates = [0.0, 1.0, 2.0, 3.0, 100.0, 101.0, 102.0, 103.0]
+    data = mixdex.Dataset(
+        coordinates, [], len(coordinates), 1, 0, [mixdex.FeatureType.Numeric],
+        [mixdex.NumericType.Continuous], ["x"],
+    )
+    with pytest.raises(mixdex.InvalidArgument, match=r"k_opt=2 is disconnected \(components: 2\)"):
+        mixdex.hdbscan(data, 1, 2, APPROX, mixdex.SearchMethod.BruteForce, k_opt=2)
+
+
 def test_explicit_k_opt_validation_unchanged():
     ds = synth(300, 4, 0.5)
     with pytest.raises(Exception, match="k_opt=3"):
         labels(ds, 3)  # k_opt < m_pts
     with pytest.raises(Exception, match="k_opt=100"):
         labels(ds, 100)  # k_opt > sqrt(n)
+
+
+@pytest.mark.parametrize("m_pts,k_max", [(0, 2), (2, 1), (1, 5)])
+def test_find_k_connected_rejects_invalid_bounds(m_pts, k_max):
+    data = mixdex.Dataset([0.0, 1.0, 3.0, 8.0], [], 4, 1, 0,
+                          [mixdex.FeatureType.Numeric], [mixdex.NumericType.Continuous], ["x"])
+    assert mixdex.find_k_connected(data, m_pts, k_max) == -1
+
+
+def test_find_k_connected_handles_empty_index():
+    assert mixdex.find_k_connected(mixdex.Dataset(), 1, 1) == -1

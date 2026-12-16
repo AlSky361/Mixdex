@@ -5,13 +5,14 @@ from sklearn.cluster import DBSCAN
 from sklearn.metrics import adjusted_rand_score
 
 import mixdex
-from helpers import APPROX, BT, EXACT, distance_np, make
+from helpers import APPROX, BF, BT, EXACT, distance_np, make, three_clusters
+
 
 @pytest.fixture(scope="module")
 def data():
     rng = np.random.default_rng(2)
     n = 450
-    Xn = np.vstack([rng.normal(c, 0.7, (n // 3, 2)) for c in ([0, 0], [3, 0], [0, 3])])
+    Xn = three_clusters(rng, n // 3, 0.7)
     Xc = rng.integers(0, 3, (n, 2)).astype(np.int32)
     return Xn, Xc, make(Xn, Xc)
 
@@ -92,3 +93,13 @@ def test_invalid_args(data, bad):
     h = mixdex.DensityHierarchy(ds, 5, EXACT, BT)
     with pytest.raises(mixdex.InvalidArgument):
         h.dbscan_star(*bad)
+
+
+def test_hierarchy_construction_checks_core_count_and_search_method():
+    data = mixdex.Dataset([0.0, 1.0], [], 2, 1, 0, [mixdex.FeatureType.Numeric],
+                          [mixdex.NumericType.Continuous], ["x"])
+    with pytest.raises(mixdex.InvalidArgument, match="m_pts must be"):
+        mixdex.DensityHierarchy(data, 0, EXACT, BT)
+    with pytest.raises(mixdex.InvalidArgument, match="requires"):
+        mixdex.DensityHierarchy(data, 1, EXACT, BF)
+    assert mixdex.DensityHierarchy(data, 1, EXACT, BT).m_pts == 1
