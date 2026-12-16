@@ -1,5 +1,7 @@
 # Scientific references and implementation scope
 
+[Project overview](../README.md) · [API index](api.md)
+
 These references identify established methods used by, or relevant to, Mixdex.
 They do not claim that Mixdex invented the named algorithms, that its source was
 copied from these publications, or that every implementation detail is identical.
@@ -107,7 +109,7 @@ Third-party code notices are separate: see [THIRD_PARTY_NOTICES.md](../THIRD_PAR
   [definitions in R](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/quantile.html).
   `src/quantile.cpp`, `src/scale.cpp` and `python/mixdex_preprocessing.py` use
   type 1 for discrete and type 8 for continuous numeric features.
-  Contracts, numerical handling and selection complexity: [quantiles and scaling](api.md#quantiles-and-scaling).
+  Contracts, numerical handling and selection complexity: [quantiles and scaling](preprocessing.md#quantiles-and-scaling).
 - Nicholas J. Higham (2002). *Accuracy and Stability of Numerical Algorithms*,
   second edition. [Author record](https://nhigham.com/accuracy-and-stability-of-numerical-algorithms/).
   Reference for unit roundoff and gamma-style error bounds in
@@ -118,7 +120,7 @@ Third-party code notices are separate: see [THIRD_PARTY_NOTICES.md](../THIRD_PAR
 Median/mode imputation is also described by
 [scikit-learn SimpleImputer](https://scikit-learn.org/stable/modules/generated/sklearn.impute.SimpleImputer.html).
 The frequent-element set fill and fitted snapshot policy are project choices;
-see [fitted imputation](api.md#imputation). Basic heaps, union-find and nearest-neighbor
+see [fitted imputation](preprocessing.md#imputation). Basic heaps, union-find and nearest-neighbor
 search are standard supporting structures; no invention claim is made for them.
 The former `gower_*` name is historical; the current composite is defined in
 README.md and is not a claim to reproduce all missing-data conventions of Gower's

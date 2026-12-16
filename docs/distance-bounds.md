@@ -1,5 +1,7 @@
 # Distance, bounds and quantiles
 
+[Project overview](../README.md) · [API index](api.md)
+
 Scope: exact arithmetic unless stated otherwise.
 
 ## Composite distance and safe bounds
@@ -21,30 +23,65 @@ Each component obeys the triangle inequality. Multiplication by positive weights
 addition and division by fixed W preserve it. Zero distance identifies equal
 representations; separate record IDs need not be distinct points.
 
-For any node v, the existing numerical bbox and numerical-ball contributions
-remain valid with the total W. Scalar category contribution is w_j when the
-query category is absent from the node, otherwise zero. For two nodes it is w_j
-when their category sets are disjoint. Set-feature contribution is initially zero.
-Since d_J >= 0, dropping it from a lower estimate is admissible: for every stored
-point (or node pair) the estimated numerator is at most the true numerator.
-Take the maximum of bounds on the same numeric contribution, then add only
-nonoverlapping categorical contributions; do not count a component twice.
+For a point and a node, use the distance to the numeric bounding box and add w_j
+for each absent scalar category. For two nodes, the scalar contribution is w_j
+when their category sets are disjoint. For a set feature, use the set bound below.
+Normalize once by the same total W after adding all contributions in feature order.
 
 Do NOT apply the scalar absent-category bound to set codes: different sets can
 have Jaccard distance less than one. In particular {a} and {a,b} have distance 1/2.
 The implementation skips set columns in scalar-category bounds.
 
-The legacy full mutual-reachability ball rounding guard uses L1/Hamming-specific
-operation allowances (6 for point/node, 8 for node/node). These are project
-allowances in a gamma-style rounding model, not constants supplied by Higham.
-A complete operation-by-operation certification for every floating-point input
-is not established by this exact-arithmetic derivation.
-Jaccard introduces extra divisions; until a new floating-point error bound is
-established, that full-ball bound is disabled for datasets with set dictionaries.
-The numerical bbox/ball, scalar category bounds and minimum core distances remain.
-This restriction avoids claiming unproved numerical safety. No extra set radius
-or tuning parameter is introduced. Set comparison costs depend on set lengths;
-constant per-feature cost and unchanged average search time are not asserted.
+### Set cardinalities
+
+Leaves store the smallest and largest canonical set size per set column.
+Parents combine child extrema and take the bitwise union of member masks.
+Each node stores two sizes and a 64-bit mask per set column, plus one vector
+per node. The extra work per column is O(N + nodes) to build the summaries
+and O(1) per comparison. Each mask inspects at most 64 member codes.
+
+For two size intervals [a,b] and [c,d], let u = min(b,d), v = max(a,c).
+The size-only bound before weighting is zero if u >= v, otherwise (v-u)/v.
+For a known query of size m use [m,m]. Explicit query members take precedence
+over a code. An unknown code alone contributes one against indexed sets.
+
+For nonempty union, Jaccard similarity is bounded by the smaller cardinality
+divided by the larger one ([Deng et al., §2.1, p. 361](https://www.vldb.org/pvldb/vol9/p360-deng.pdf#page=2)).
+For disjoint intervals this ratio is at most u/v and v is positive. Overlap
+allows equal sizes, including two empty sets. Nested sets at the closest
+sizes attain the bound when only interval membership is known.
+
+### Possible members
+
+For canonical member codes from 0 through 63, each bit records whether the
+member occurs anywhere in a node. These are member codes, distinct from
+dictionary IDs denoting entire sets. An out-of-range code or a saturated
+mask disables the refinement. A query uses its actual members.
+
+For intervals [a,b] and [c,d], let t be the minimum of b, d and the number
+of shared possible members. Without usable masks take t = min(b,d).
+Put w = max(a,t) + max(c,t) - t. Use zero for w = 0 and (w-t)/w otherwise.
+
+For intersection size i <= t the union has at least
+max(a,i) + max(c,i) - i members. The resulting similarity upper bound
+increases up to min(a,c), then grows as i / max(a,c), then stays at one.
+If two empty sets are allowed the distance bound is zero. At i = t choose
+t shared members and extend each set to its lower size limit if needed.
+When both need extending, all shared members have already been selected,
+so the remaining pools are disjoint. The bound is therefore tight for
+independently admissible sets under these summaries. It need not be attained
+by stored rows. Dropping the masks recovers the size-only formula.
+
+Nonnegative 32-bit member codes give at most 2^31 distinct members.
+The gap numerator, denominator and exact Jaccard counts are representable
+in binary64. Monotone division preserves the inequality when both distances
+use integer differences before division. Use the same downward product rule
+as for numeric terms. Ordinary unfiltered kNN orders children by the box
+and scalar terms alone, then prunes with the complete bound.
+
+The node-to-node mutual reachability bound is the maximum of the mixed
+bounding-box estimate and each node's minimum core distance. Every pair of
+points satisfies all three component bounds.
 
 Potential later improvement: a Jaccard ball gives max(0,d_J(q,c)-r), directly by
 triangle inequality. It requires its own radii, rounding guard and measurements;
@@ -82,8 +119,7 @@ The range guard in `src/distance_range.hpp` prevents mixing this recovered
 arithmetic with a geometric bound derived from the original operation order.
 The following argument assumes binary64, round-to-nearest, gradual underflow,
 finite complete coordinates, validated weights, and no fast-math reassociation.
-It certifies absence of overflow in those distance expressions; it does not
-complete the legacy rounding-allowance proof described above.
+The guard certifies absence of overflow in the ordinary distance expression.
 
 1. Let r be the stored rounded inverse of the finite sequential weight sum W.
    Positive summands imply each weight is at most W. With b=nextafter(r,0),
@@ -110,11 +146,35 @@ complete the legacy rounding-allowance proof described above.
    Pure categorical data need no guard: every component is at most one,
    and their sequential weighted sum is bounded by the validated W.
 
+### Bounding-box estimates
+
+For a query coordinate q and node interval [lo, hi], compute
+`max(0, q - hi, lo - q)`. With monotone rounding this is at most the rounded
+absolute difference from q to any stored coordinate in the interval.
+For two node intervals [a_lo, a_hi] and [b_lo, b_hi], use
+`max(0, b_lo - a_hi, a_lo - b_hi)`. This bounds the rounded absolute
+difference for every pair of stored coordinates in the two intervals.
+
+For a nonzero numeric or set term with nonunit weight, use the representable
+predecessor of the rounded product toward zero. It is at most both the exact
+product and the rounded product. A zero or unit contribution or a unit weight makes
+the product exact. A scalar category contributes either its weight or zero,
+also exact. Therefore each prefix of the bound stays below the corresponding
+prefix of the ordinary distance by monotonicity, whether the distance uses
+separate multiplication and addition or a fused multiply-add. The shared
+positive normalization is applied once, after accumulation. The bounding-box
+estimates support gradual underflow. The former ball estimates could
+overestimate distances when their relative rounding allowance rounded to zero.
+
+The arithmetic takes O(d) work for d active features, plus scalar-category
+membership checks for one node or intersection checks for two nodes.
+See [Goldberg on gradual underflow](https://docs.oracle.com/cd/E19957-01/806-3568/ncg_goldberg.html)
+and [Clang's floating-point contraction options](https://clang.llvm.org/docs/UsersManual.html#cmdoption-ffp-contract).
+
 The numeric early cutoff uses the same dyadic-prefix argument for its remaining
-categorical additions; otherwise it completes the distance before deciding.
-These checks add constant work per bound without changing its O(d) cost.
-Conservative fallback can reduce pruning and increase search work on extreme
-data; unchanged average search time is not asserted.
+categorical additions. It completes the distance if the guard fails.
+The range guard adds constant work to a bound. A lower bound can lead to more
+distance evaluations when it prunes fewer nodes.
 
 Primitive contracts: Microsoft CRT documentation for
 [`frexp`](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/frexp?view=msvc-170)
@@ -189,4 +249,4 @@ It does not establish safety if a future change merges components inside a task.
 Finite tests check edge/weight determinism across thread counts and full HDBSCAN
 results; their agreement is not a substitute for those synchronization invariants.
 
-API validation and preprocessing contracts: [api.md](api.md#quantiles-and-scaling).
+API validation and preprocessing contracts: [Quantiles and scaling](preprocessing.md#quantiles-and-scaling).
