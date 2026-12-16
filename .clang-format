@@ -10,19 +10,28 @@ AlignConsecutiveAssignments: None
 AlignAfterOpenBracket: Align
 
 BinPackArguments: false
+BinPackLongBracedList: false
+BreakAfterOpenBracketBracedList: true
+BreakBeforeCloseBracketBracedList: true
+AllowShortEnumsOnASingleLine: false
 BinPackParameters: false
 
 DisableFormat: false
+InsertBraces: true
 
 AllowShortFunctionsOnASingleLine: None
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLambdasOnASingleLine: Empty
 
-BreakBeforeBraces: Attach
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterControlStatement: Always
+  BeforeElse: true
 SpaceInEmptyBlock: false
 
 KeepEmptyLinesAtTheStartOfBlocks: false
 MaxEmptyLinesToKeep: 1
+SeparateDefinitionBlocks: Always
 
 SortIncludes: CaseSensitive
 IncludeBlocks: Regroup
