@@ -1,14 +1,21 @@
+/// @file dt_boruvka_state.cpp
+
 #include "dt_boruvka_internal.hpp"
+#include "mixdex/utils/aliases.hpp"
 #include "mixdex/utils/checked_arithmetic.hpp"
+#include "mixdex/utils/exceptions.hpp"
 
 namespace mixdex::detail {
 
 ThreadCounters total_counters(const CounterPool& pool) {
     ThreadCounters t;
-    for (int i = 0; i < pool.threads(); ++i) {
+    for (Idx i = 0; i < pool.threads(); ++i)
+    {
         const ThreadCounters& c = pool.slot(i);
         if (c.overflow)
-            throw std::overflow_error("counter overflow");
+        {
+            mixdex::detail::fail<std::overflow_error>(kCounterOverflowMessage);
+        }
         detail::add_count(t.total_calls, c.total_calls);
         detail::add_count(t.pruned_calls, c.pruned_calls);
         detail::add_count(t.zero_lb_calls, c.zero_lb_calls);
@@ -31,19 +38,29 @@ DTBState::DTBState(const BallTree& t, bool det) :
 }
 
 void DTBState::reset_best_w() noexcept {
-    for (std::atomic<double>& w : comp_best_w) w.store(kInf, std::memory_order_relaxed);
+    for (std::atomic<double>& w : comp_best_w)
+    {
+        w.store(kInf, std::memory_order_relaxed);
+    }
 }
 
 int DTBState::merge_and_collect(std::vector<Edge>& mst_edges) {
     int added = 0;
-    for (int c = 0; c < n(); ++c) {
+    for (int c = 0; c < n(); ++c)
+    {
         if (uf.find_compress(c) != c)
+        {
             continue;
+        }
         Edge& e = best_edge[c];
         if (e.u < 0)
+        {
             continue;
+        }
         if (uf.same(e.u, e.v))
+        {
             continue;
+        }
         mst_edges.push_back(e);
         uf.unite(e.u, e.v);
         ++added;
