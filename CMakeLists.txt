@@ -103,6 +103,11 @@ install(FILES cmake/mixdexOpenMP.cmake ${CMAKE_CURRENT_BINARY_DIR}/mixdexConfig.
     ${CMAKE_CURRENT_BINARY_DIR}/mixdexConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mixdex COMPONENT CppDevelopment)
 
+# Keep full and bounded distances identical at inclusive radius cutoffs.
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND NOT MSVC)
+    set_property(SOURCE src/distance.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+endif()
+
 if(MSVC)
     # Use UTF-8 source encoding; prevent Windows min/max macros.
     target_compile_options(mixdex_lib PRIVATE

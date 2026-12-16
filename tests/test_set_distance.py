@@ -14,7 +14,6 @@ def dataset():
 
 
 def test_distance_and_tree():
-    d, sets = dataset()
     for weights in ([1., 1.], [2., 5.], [0., 1.]):
         d, sets = dataset()
         d.set_weights(weights)
@@ -31,6 +30,17 @@ def test_distance_and_tree():
             bt = mixdex.knn(d, i, 6, mixdex.SearchMethod.BallTree, 2)
             bf = mixdex.knn(d, i, 6, mixdex.SearchMethod.BruteForce, 2)
             assert bt == bf
+
+
+def test_weighted_jaccard_radius_boundary():
+    d, _ = dataset()
+    d.set_weights([2., 5.])
+    tree = mixdex.BallTree(d, 2)
+    # Fusing 10 + 5 * (2/3) changes the normalized distance by one ULP.
+    radius = mixdex.distance(d, 1, 6)
+    assert (6, radius) in tree.radius_query(1, radius)
+    below = np.nextafter(radius, 0.)
+    assert all(idx != 6 for idx, _ in tree.radius_query(1, below))
 
 
 def test_dictionary_validation_and_stale_index():
