@@ -120,7 +120,7 @@ def test_scale_ladder_preserves_independent_columns():
     assert sc.scales[0] == pytest.approx(q3 - q1)
 
 
-def test_scale_threshold_is_relative_to_feature_units():
+def test_scale_accepts_small_units_and_large_offsets():
     rng = np.random.default_rng(8)
     n = 200
     tiny = 1e-14 * rng.normal(size=n)                   # Small units with genuine variation.
@@ -148,15 +148,18 @@ def test_fit_scale_params_rejects_constant_column():
         mixdex.scale_feature(col, mixdex.NumericType.Continuous)
 
 
-def test_scale_distinguishes_numerical_degeneracy_from_constant_column():
-    # Distinct doubles can have a full range below the relative tolerance.
+def test_scale_accepts_adjacent_doubles():
     col = np.array([1.0, np.nextafter(1.0, 2.0)])
-    assert col[0] != col[1]
     ds = make(col.reshape(-1, 1), np.zeros((2, 0), dtype=np.int32))
-    with pytest.raises(mixdex.InvalidArgument, match="numerically degenerate scale"):
-        mixdex.Scaler.fit(ds)
-    with pytest.raises(mixdex.InvalidArgument, match="numerically degenerate scale"):
-        mixdex.scale_feature(col, mixdex.NumericType.Continuous)
+    assert mixdex.Scaler.fit(ds).scales[0] == col[1] - col[0]
+    z = mixdex.scale_feature(col, mixdex.NumericType.Continuous)
+    assert z[1] - z[0] == 1.0
+
+
+def test_outlier_preserves_usable_iqr():
+    col = np.array([*range(9), 1e15])
+    z = mixdex.scale_feature(col, mixdex.NumericType.Discrete)
+    assert z[5] - z[0] == pytest.approx(1.0)
 
 
 def test_scale_feature_accepts_noncontiguous_arrays(sdata):

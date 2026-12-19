@@ -25,22 +25,6 @@ void check_invalid_scale_inputs() {
         },
         "min == max");
 
-    const std::vector<double> close{1.0, std::nextafter(1.0, 2.0)};
-    MIXDEX_CHECK(close[0] != close[1]);
-    std::vector<FeatureType> ft{FeatureType::Numeric};
-    std::vector<NumericType> nt{NumericType::Continuous};
-    Dataset d(close, {}, 2, 1, 0, ft, nt, {"x"});
-    check_throws_containing<std::invalid_argument>(
-        [&] {
-            Scaler::fit(d);
-        },
-        "numerically degenerate scale");
-    check_throws_containing<std::invalid_argument>(
-        [&] {
-            scale_feature(close, NumericType::Continuous);
-        },
-        "numerically degenerate scale");
-
     for (double bad :
          {std::numeric_limits<double>::quiet_NaN(),
           std::numeric_limits<double>::infinity(),
@@ -80,6 +64,39 @@ void check_scale_widths() {
         ladder[i] = 1.0;
     }
     MIXDEX_CHECK(fit_scale_params(ladder, NumericType::Discrete).level == ScaleLevel::Idr);
+}
+
+void check_representable_widths() {
+    const std::vector<double> close{1.0, std::nextafter(1.0, 2.0)};
+    const auto scaled = scale_feature(close, NumericType::Continuous);
+    MIXDEX_CHECK(scaled[1] - scaled[0] == 1.0);
+
+    const double limit = std::numeric_limits<double>::max();
+    const double tiny = std::numeric_limits<double>::denorm_min();
+    for (const double sign : {-1.0, 1.0})
+    {
+        std::vector<double> values{
+            0, tiny, 2 * tiny, 3 * tiny, 4 * tiny, 5 * tiny, 6 * tiny, 7 * tiny, 8 * tiny, limit
+        };
+        for (auto& value : values)
+        {
+            value *= sign;
+        }
+        MIXDEX_CHECK(fit_scale_params(values, NumericType::Continuous).level == ScaleLevel::Idr);
+    }
+    // Both endpoints fit at the IQR, but their difference overflows.
+    std::vector<double> wide{-1e308};
+    for (int i = -9; i <= 9; ++i)
+    {
+        wide.push_back(i * 0.1);
+    }
+    wide.push_back(1e308);
+    for (auto type : {NumericType::Continuous, NumericType::Discrete})
+    {
+        MIXDEX_CHECK(fit_scale_params(wide, type).level == ScaleLevel::Idr);
+        const auto z = scale_feature(wide, type);
+        MIXDEX_CHECK(std::isfinite(z.back() - z.front()));
+    }
 }
 
 void check_column_fit() {
@@ -172,6 +189,7 @@ void check_empty_dataset_metadata() {
 int main() {
     check_invalid_scale_inputs();
     check_scale_widths();
+    check_representable_widths();
     check_column_fit();
     check_query_dimensions();
     check_extreme_scaling();

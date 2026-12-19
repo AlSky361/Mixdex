@@ -44,10 +44,6 @@ inline constexpr double kQuantileType8Divisor = 3.0;
 /// @details In order: minimum, Q10, Q25, median, Q75, Q90, maximum.
 inline const std::vector<double> kScaleProbs{0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0};
 
-/// @brief Relative tolerance for rejecting unusable scaling widths.
-/// @details A width must exceed kScaleRelEps * max(abs(min), abs(max)).
-inline constexpr double kScaleRelEps = 1e-12;
-
 inline constexpr std::size_t kCacheLineBytes = 64;  ///< Chosen alignment for per-thread storage.
 inline constexpr int kPairHashShift = 32;  ///< Separates vertex indices in edge-pair hashes.
 

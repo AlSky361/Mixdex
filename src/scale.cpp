@@ -2,7 +2,6 @@
 
 #include "mixdex/scale.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -30,10 +29,13 @@ enum ScaleQuantile : std::size_t {
     Maximum,
 };
 
-double scaled_value(double value, double median, double scale) {
+double scaled_coordinate(double value, double median, double scale) {
     const double difference = value - median;
-    const double result =
-        std::isfinite(difference) ? difference / scale : value / scale - median / scale;
+    return std::isfinite(difference) ? difference / scale : value / scale - median / scale;
+}
+
+double scaled_value(double value, double median, double scale) {
+    const double result = scaled_coordinate(value, median, scale);
     if (!std::isfinite(result))
     {
         mixdex::detail::fail<std::overflow_error>("scaled value exceeds the finite double range");
@@ -46,9 +48,11 @@ ScaleParams fit_column(std::span<double> work, QuantileMethod qm) {
     const double median = qs[Median];
     const double range = qs[Maximum] - qs[Minimum];
 
-    // All candidate widths use one relative threshold, not machine epsilon.
-    // Rescaling preserves the test in exact arithmetic; shifting the data may change it.
-    const double tol = kScaleRelEps * std::max(std::fabs(qs[Minimum]), std::fabs(qs[Maximum]));
+    if (qs[Minimum] == qs[Maximum])
+    {
+        mixdex::detail::fail<std::invalid_argument>(
+            "fit_scale_params: constant feature (min == max); remove it before scaling");
+    }
 
     const struct {
         double width;
@@ -61,26 +65,18 @@ ScaleParams fit_column(std::span<double> work, QuantileMethod qm) {
 
     for (const auto& step : ladder)
     {
-        if (std::isfinite(step.width) && step.width > tol)
+        if (!(step.width > 0.0 && std::isfinite(step.width)))
+        {
+            continue;
+        }
+        const double lo = scaled_coordinate(qs[Minimum], median, step.width);
+        const double hi = scaled_coordinate(qs[Maximum], median, step.width);
+        if (std::isfinite(lo) && std::isfinite(hi) && std::isfinite(hi - lo))
         {
             return {median, step.width, step.level};
         }
     }
-    if (!std::isfinite(range))
-    {
-        mixdex::detail::fail<std::overflow_error>("numeric scale exceeds the finite double range");
-    }
-    // A nonconstant column can still have an unusable width.
-    if (qs[Minimum] == qs[Maximum])
-    {
-        mixdex::detail::fail<std::invalid_argument>(
-            "fit_scale_params: constant feature (min == max); "
-            "remove it before scaling");
-    }
-    mixdex::detail::fail<std::invalid_argument>(
-        "fit_scale_params: numerically degenerate scale: IQR, IDR and max-min widths "
-        "do not exceed kScaleRelEps * max(abs(min), abs(max)); "
-        "this does not imply an exactly constant feature");
+    mixdex::detail::fail<std::overflow_error>("numeric scale exceeds the finite double range");
 }
 
 }  // namespace

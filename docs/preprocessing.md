@@ -269,10 +269,12 @@ The transform is `(x - median) / width`. See the [design decision](decisions/000
 for the effect on distances and the trade-offs of the width selection.
 `Scaler::fit` fits all numeric columns; reuse its parameters for stored and
 external rows. Width selection tries IQR, then the interdecile range, then
-max - min, accepting the first finite width greater than
-`kScaleRelEps * max(abs(min), abs(max))`. Empty, nonfinite, constant and
-numerically degenerate inputs are rejected. `ScaleLevel` records which width
-was selected. Scaling does not refit on each query.
+max - min. A width must be positive and finite. The scaled minimum, scaled
+maximum and their difference must also be finite. Otherwise fitting tries
+the next width. Empty, nonfinite and constant inputs are invalid. If no
+width works for a finite nonconstant column, fitting reports overflow.
+`ScaleLevel` records which width was selected. Scaling does not refit on each
+query.
 
 The [C++ declarations](../include/mixdex/scale.hpp) specify the exception
 conditions for each entry point. If subtraction overflows, transformation tries

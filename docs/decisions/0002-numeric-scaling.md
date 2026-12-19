@@ -22,8 +22,11 @@ Median centering and IQR scaling share the default structure of scikit-learn's
 Mixdex uses type-specific quantiles and automatically tries wider intervals.
 With 80 zeros and 20 ones, type 1 gives a zero IQR and an interdecile range
 of one. If both central widths fail, the full range gives the most extreme
-observations direct influence on the scale. The relative threshold can also
-reject a narrow nonconstant feature at a large offset.
+observations direct influence on the scale. Accept the first positive finite
+width that keeps both scaled extrema and their difference finite. This
+allows narrow columns at large offsets. Two finite extrema can still
+overflow when subtracted. These checks cover one training column only.
+Rounding can merge distinct coordinates or change neighbor order.
 
 In exact arithmetic the median cancels from pairwise numeric differences.
 For a fixed total weight, the influence per unit is proportional to the

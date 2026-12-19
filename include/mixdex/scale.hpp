@@ -25,11 +25,11 @@ struct ScaleParams {
 };
 
 /// @brief Fits the median and first usable width in IQR, IDR, full-range order.
+/// @details A positive finite width must keep scaled extrema and their difference finite.
 /// @param values Finite values of one feature.
 /// @param type Numeric quantile convention.
 /// @return Fitted median, positive width and interval.
-/// @throws std::invalid_argument If the sample is empty, nonfinite, constant or too narrow, or type
-/// is invalid.
+/// @throws std::invalid_argument If the sample is empty, nonfinite or constant, or type is invalid.
 /// @throws std::length_error If the sample length exceeds the quantile index range.
 /// @throws std::overflow_error If the full range overflows and neither shorter width is usable.
 ScaleParams fit_scale_params(std::span<const double> values, NumericType type);
@@ -50,7 +50,7 @@ public:
 
     /// @param data Training dataset.
     /// @return A scaler owning one center and width per numeric feature.
-    /// @throws std::invalid_argument If there are no rows or a column is constant or too narrow.
+    /// @throws std::invalid_argument If there are no rows or a column is constant.
     /// @throws std::overflow_error If a column's full range overflows and no shorter width is
     /// usable.
     static Scaler fit(const Dataset& data);
