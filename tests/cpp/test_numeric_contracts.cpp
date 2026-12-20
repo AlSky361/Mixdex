@@ -266,6 +266,53 @@ void check_dataset_validation_and_cleanup() {
     cleaned.validate();
 }
 
+void check_left_pair(const Dataset& data, Idx second) {
+    const BallTree tree(data, 2, BallTree::Summaries::SearchOnly);
+    const auto& rows = tree.indices();
+    MIXDEX_CHECK(std::min(rows[0], rows[1]) == 0);
+    MIXDEX_CHECK(std::max(rows[0], rows[1]) == second);
+}
+
+void check_split_normalization() {
+    // Unequal codes contribute four pairs. Numeric differences sum to 3.75.
+    Dataset data({0.0, 0.125, 0.875, 1.0},
+                 {0, 1, 0, 1},
+                 4,
+                 1,
+                 1,
+                 {FeatureType::Numeric, FeatureType::Categorical},
+                 {NumericType::Continuous},
+                 {"x", "code"});
+    check_left_pair(data, 2);
+    data.set_category_sets(0, {{0, 1}, {0, 1, 2}});
+    check_left_pair(data, 2);
+    data.set_weights({2.0, 1.0});
+    check_left_pair(data, 1);
+}
+
+void check_split_range() {
+    constexpr double kMax = std::numeric_limits<double>::max();
+    constexpr double kTiny = std::numeric_limits<double>::denorm_min();
+    const auto make_data = [](double a, double b) {
+        return Dataset({-a, -b, -a, b, a, -b, a, b},
+                       {},
+                       4,
+                       2,
+                       0,
+                       {FeatureType::Numeric, FeatureType::Numeric},
+                       {NumericType::Continuous, NumericType::Continuous},
+                       {"x", "y"});
+    };
+    check_left_pair(make_data(kMax / 2, kMax), 2);
+    auto weighted = make_data(2.0, 3.0);
+    weighted.set_weights({kMax / 2, kMax / 2});
+    check_left_pair(weighted, 2);
+    auto tiny = make_data(kTiny, 2 * kTiny);
+    tiny.set_weights({0.01, 0.01});
+    check_left_pair(tiny, 2);
+    check_left_pair(make_data(1.0, 1.0), 1);
+}
+
 void check_sparse_category_codes() {
     constexpr Code kLargeCode = std::numeric_limits<Code>::max() - 1;
     const Dataset data({}, {1, kLargeCode, 0}, 3, 0, 1, {FeatureType::Categorical}, {}, {"x"});
@@ -551,6 +598,8 @@ int main() {
     check_dataset_validation_and_cleanup();
     check_external_set_bounds();
     check_search_edge_cases();
+    check_split_normalization();
+    check_split_range();
     check_sparse_category_codes();
     return 0;
 }

@@ -112,6 +112,14 @@ Scalar summaries store distinct codes for each node. Set summaries store
 size ranges and a 64-bit mask of possible members. A code outside 0–63 or
 a saturated mask leaves the size bound active. See [set bounds](distance-bounds.md#possible-members).
 
+For each split, the tree maximizes the weighted mean dissimilarity over
+distinct pairs of rows. Numeric values use absolute differences. Scalar
+categories and whole sets use unequal codes. Search uses Jaccard distance
+for sets. Ties favor the first feature in numeric-then-categorical order.
+The implementation compares pair sums with a shared denominator omitted.
+It separates binary exponents from significands to compare large products
+and rescales extreme numeric columns by powers of two during scoring.
+
 Direct BallTree construction retains centers, radii and set-code lists for
 inspection. Index, search factories and exact density hierarchies use
 `SearchOnly` and skip these diagnostics. Both modes use the same bounds.

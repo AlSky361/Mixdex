@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <limits>
 #include <numeric>
 #include <unordered_map>
@@ -22,22 +23,60 @@ using namespace mixdex::constants;
 namespace mixdex {
 namespace {
 
+// Compare weighted pair sums without materializing their common denominator.
+using SplitScore = std::pair<int, double>;
+
+SplitScore split_score(double sum, double weight, int shift = 0) {
+    if (sum == 0.0)
+    {
+        return {std::numeric_limits<int>::lowest(), 0.0};
+    }
+    int sum_exp, weight_exp, product_exp;
+    const double product = std::frexp(sum, &sum_exp) * std::frexp(weight, &weight_exp);
+    const double fraction = std::frexp(product, &product_exp);
+    return {sum_exp + weight_exp + product_exp + shift, fraction};
+}
+
+SplitScore numeric_split_score(std::span<double> values, double weight) {
+    std::sort(values.begin(), values.end());
+    const auto n = values.size();
+    const double magnitude = std::max(std::abs(values.front()), std::abs(values.back()));
+    int shift = 0;
+    // Leave room for opposite signs and the sum of all pair differences.
+    if (magnitude >
+        std::numeric_limits<double>::max() / static_cast<double>(n) / static_cast<double>(n))
+    {
+        std::frexp(magnitude, &shift);
+        for (auto& value : values)
+        {
+            value = std::scalbn(value, -shift);
+        }
+    }
+
+    double sum = 0.0;
+    for (std::size_t i = 0; i < n / 2; ++i)
+    {
+        const auto last = n - 1 - i;
+        sum += static_cast<double>(last - i) * (values[last] - values[i]);
+    }
+    return split_score(sum, weight, shift);
+}
+
 bool best_num_axis_scored(const Dataset& data,
                           const std::vector<int>& idx,
                           Idx low,
                           Idx high,
                           int* out_axis,
-                          double* out_score) {
+                          SplitScore* out_score) {
     const int n_num = data.n_num();
     if (n_num == 0)
     {
         return false;
     }
     const int n = high - low;
-    const double pair_count = static_cast<double>(n) * (n - 1) / 2.0;
 
     int best_axis = 0;
-    double best_score = -1.0;
+    SplitScore best_score = split_score(0.0, 1.0);
 
     std::vector<double> vals(n);
 
@@ -49,16 +88,7 @@ bool best_num_axis_scored(const Dataset& data,
         {
             vals[i] = col[idx[low + i]];
         }
-        std::sort(vals.begin(), vals.end());
-
-        double pairwise_sum = 0.0;
-        for (int m = 1; m <= n; ++m)
-        {
-            pairwise_sum += (2.0 * m - n - 1) * vals[m - 1];
-        }
-
-        double w_k = data.has_weights() ? data.weight(k) : 1.0;
-        double score = w_k * pairwise_sum / pair_count;
+        const auto score = numeric_split_score(vals, data.weight(k));
 
         if (score > best_score)
         {
@@ -144,7 +174,7 @@ bool best_cat_axis_scored(const Dataset& data,
                           Idx low,
                           Idx high,
                           int* out_axis,
-                          double* out_score) {
+                          SplitScore* out_score) {
     const int n_cat = data.n_cat();
     if (n_cat == 0)
     {
@@ -156,18 +186,14 @@ bool best_cat_axis_scored(const Dataset& data,
     const int n_num = data.n_num();
 
     int best_axis = 0;
-    double best_score = -1.0;
+    SplitScore best_score = split_score(0.0, 1.0);
     CategoryHistogram histogram;
 
     for (Idx k = 0; k < n_cat; ++k)
     {
         const auto stats = histogram.summarize(data.col_cat_span(k), rows, data.categories_size(k));
-        // Two orders per unequal pair, among n squared ordered draws.
-        const double gini =
-            2.0 * static_cast<double>(pair_count - stats.equal_pairs) / static_cast<double>(n * n);
-
-        double w_k = data.has_weights() ? data.weight(n_num + k) : 1.0;
-        double score = w_k * gini;
+        const Count unequal_pairs = pair_count - stats.equal_pairs;
+        const auto score = split_score(static_cast<double>(unequal_pairs), data.weight(n_num + k));
 
         if (score > best_score)
         {
@@ -335,7 +361,7 @@ int BallTree::build(Idx low, Idx high) {
     const int mid = low + (high - low) / 2;
 
     int num_axis = 0, cat_axis = 0;
-    double num_score = -1.0, cat_score = -1.0;
+    SplitScore num_score{}, cat_score{};
     bool has_num = best_num_axis_scored(data_, indices_, low, high, &num_axis, &num_score);
     bool has_cat = best_cat_axis_scored(data_, indices_, low, high, &cat_axis, &cat_score);
 
