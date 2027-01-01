@@ -2,7 +2,6 @@
 
 // Check condensed-tree extraction and full HDBSCAN against fixed snapshots.
 // Regenerate with --dump into cond_tree_snapshot.inc (@@COND and @@HDBSCAN).
-// Synthetic normal-distribution fixtures are enabled only for libstdc++.
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -146,7 +145,6 @@ std::string cond_tree_text() {
 }
 
 std::string hdbscan_text() {
-#if defined(__GLIBCXX__)
     SyntheticParams p;
     p.n = 200;
     p.d_num = 2;
@@ -177,10 +175,6 @@ std::string hdbscan_text() {
     }
     out += "\n";
     return out;
-#else
-    return std::string(
-        kSnapshotHdbscan);  // The scenario is unavailable; compare its placeholder with itself.
-#endif
 }
 
 void report_diff(const char* what, const std::string& got, const std::string& want) {
