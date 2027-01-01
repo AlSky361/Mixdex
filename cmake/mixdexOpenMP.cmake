@@ -1,7 +1,7 @@
     if(MSVC)
         # MSVC tasks require /openmp:llvm; /openmp only supports OpenMP 2.0.
         set(MIXDEX_MSVC_OPENMP_FLAG "/openmp:llvm")
-    elseif(APPLE)
+    elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # Apple Clang needs external libomp. Override its location with LIBOMP_PREFIX.
         if(NOT LIBOMP_PREFIX)
             foreach(candidate /opt/homebrew/opt/libomp /usr/local/opt/libomp)
