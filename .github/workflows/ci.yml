@@ -46,6 +46,24 @@ jobs:
         run: |
           export MIXDEX_BUILD_DIR=build
           python -m pytest -q
+      - name: Record deterministic results
+        env:
+          CONFIG: ${{ matrix.name }}
+          OPENMP: ${{ contains(matrix.cmake_args, '-DUSE_OPENMP=ON') }}
+          OMP_DYNAMIC: "FALSE"
+        run: |
+          mkdir -p build/snapshots
+          OMP_NUM_THREADS=1 python tests/reproducibility.py --write "build/snapshots/$CONFIG-1.jsonl"
+          if [[ "$OPENMP" == "true" ]]; then
+            OMP_NUM_THREADS=4 python tests/reproducibility.py --write "build/snapshots/$CONFIG-4.jsonl"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.name }}
+          path: build/snapshots/*.jsonl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - name: Installed C++ consumer
         run: |
           cmake --install build --config Release --prefix "$PWD/installed-cpp" --component CppDevelopment
@@ -58,6 +76,22 @@ jobs:
         run: |
           python -m pip install --no-deps --target installed-python dist/*.whl
           PYTHONPATH="$PWD/installed-python" python tests/install/wheel_smoke.py
+
+  compare-results:
+    name: Cross-platform reproducibility
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: results-*
+          path: snapshots
+          merge-multiple: true
+      - name: Compare exact outputs across platforms and thread counts
+        run: python tests/reproducibility.py --compare snapshots
 
   cpp-naming:
     runs-on: ubuntu-24.04
