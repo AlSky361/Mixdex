@@ -418,6 +418,7 @@ BallTree::BallTree(BallTree&& other) noexcept :
     mreach_nodes_.swap(other.mreach_nodes_);
     bbox_lo_flat_.swap(other.bbox_lo_flat_);
     bbox_hi_flat_.swap(other.bbox_hi_flat_);
+    set_dictionaries_.swap(other.set_dictionaries_);
     core_copy_.swap(other.core_copy_);
 }
 
@@ -436,6 +437,15 @@ BallTree::BallTree(const Dataset& data, int leaf_size, Summaries summaries) :
     if (n == 0)
     {
         return;
+    }
+
+    if (!data.category_sets().empty())
+    {
+        set_dictionaries_.resize(data.n_cat());
+        for (const auto& [column, dictionary] : data.category_sets())
+        {
+            set_dictionaries_[column] = &dictionary;
+        }
     }
 
     indices_.resize(n);

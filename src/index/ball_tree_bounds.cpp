@@ -91,12 +91,13 @@ double query_gap(const RowView& q,
     return set_gap({members.size(), members.size(), mask}, sizes);
 }
 
-double distance_lb(const Dataset& data,
-                   const RowView& q_row,
-                   const BallTree::Node& node,
-                   std::span<const double> bbox_lo,
-                   std::span<const double> bbox_hi,
-                   double* order = nullptr) {
+}  // namespace
+
+double BallTree::distance_lb(const RowView& q_row, Idx node_idx, double* order) const {
+    const auto& data = data_;
+    const auto& node = nodes()[node_idx];
+    const auto lo = bbox_lo(node_idx);
+    const auto hi = bbox_hi(node_idx);
     const Idx n_num = data.n_num();
     const Idx n_cat = data.n_cat();
     const Idx d = n_num + n_cat;
@@ -114,7 +115,7 @@ double distance_lb(const Dataset& data,
     for (Idx k = 0; k < n_num; ++k)
     {
         const double q = q_num[k];
-        const double right = q - bbox_hi[k], left = bbox_lo[k] - q;
+        const double right = q - hi[k], left = lo[k] - q;
         const double delta = std::max({0.0, right, left});
         max_delta = std::max({max_delta, std::abs(right), std::abs(left)});
         bbox_sum += lower_weighted_product(data.weight(k), delta);
@@ -132,11 +133,12 @@ double distance_lb(const Dataset& data,
     std::size_t set = 0;
     for (Idx k = 0; k < n_cat; ++k)
     {
-        const auto it = data.category_sets().find(k);
+        const auto* dictionary = set_dictionaries_.empty() ? nullptr : set_dictionaries_[k];
         const double weight = data.weight(n_num + k);
-        if (it != data.category_sets().end())
+        if (dictionary)
         {
-            const double gap = query_gap(q_row, k, it->second, node.cat_present.set_sizes()[set++]);
+            const double gap =
+                query_gap(q_row, k, *dictionary, node.cat_present.set_sizes()[set++]);
             bbox_sum += lower_weighted_product(weight, gap);
         }
         else if (!node.cat_present[k].contains(q_row.cat[k]))
@@ -153,22 +155,19 @@ double distance_lb(const Dataset& data,
     return bbox_sum * inv_weight_sum;
 }
 
-}  // namespace
-
 BallTree::SearchBounds BallTree::knn_bounds(const RowView& q, Idx query_idx, Idx node_idx) const {
-    if (core_dist() || data_.category_sets().empty())
+    if (core_dist() || set_dictionaries_.empty())
     {
         const double bound = lb_node(q, query_idx, node_idx);
         return {bound, bound};
     }
     double order = 0.0;
-    const double prune =
-        distance_lb(data_, q, nodes()[node_idx], bbox_lo(node_idx), bbox_hi(node_idx), &order);
+    const double prune = distance_lb(q, node_idx, &order);
     return {order, prune};
 }
 
 double BallTree::lower_bound_row(const RowView& q, Idx node_idx) const {
-    return distance_lb(data_, q, nodes()[node_idx], bbox_lo(node_idx), bbox_hi(node_idx));
+    return distance_lb(q, node_idx);
 }
 
 double BallTree::lower_bound(Idx query_idx, Idx node_idx) const {
@@ -229,7 +228,7 @@ double BallTree::lower_bound_mreach_node(Idx qnode_idx, Idx rnode_idx) const {
     std::size_t set = 0;
     for (Idx k = 0; k < n_cat; ++k)
     {
-        if (data_.category_sets().contains(k))
+        if (!set_dictionaries_.empty() && set_dictionaries_[k])
         {
             const double gap =
                 set_gap(qnode.cat_present.set_sizes()[set], rnode.cat_present.set_sizes()[set]);

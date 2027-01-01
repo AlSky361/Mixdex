@@ -212,6 +212,12 @@ private:
     Idx root_{kInvalidIdx};
     std::vector<double> core_copy_;
 
+    // Borrowed by categorical column. Scalar columns have no dictionary.
+    using SetDictionary = std::vector<std::vector<Code>>;
+    std::vector<const SetDictionary*> set_dictionaries_;
+
+    double distance_lb(const RowView& q, Idx node_idx, double* order = nullptr) const;
+
     int build(Idx low, Idx high);
 
     struct SearchBounds {

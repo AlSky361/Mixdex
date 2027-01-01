@@ -325,7 +325,8 @@ void check_sparse_category_codes() {
 void check_external_set_bounds() {
     Dataset data({}, {0, 1, 2}, 3, 0, 1, {FeatureType::Categorical}, {}, {"tags"});
     data.set_category_sets(0, {{}, {1}, {1, 2}});
-    const BallTree tree(data, 1);
+    BallTree original(data, 1);
+    const BallTree tree(std::move(original));
     const std::array<Code, 1> unknown{3};
     const std::array<Code, 1> negative{-1};
     const std::array<std::vector<Code>, 1> members{{{1, 2, 3, 4}}};
