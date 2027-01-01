@@ -86,6 +86,29 @@ void process_leaf_pair(Idx qnode_idx, Idx rnode_idx, DTBState& state, bool same_
 
 void dtb_recurse(Idx qnode_idx, Idx rnode_idx, DTBState& state, int depth, int max_spawn_depth);
 
+// Keep OpenMP directives outside array-reference templates (MSVC C1001).
+void visit_pairs(const int* qs,
+                 const int* rs,
+                 std::size_t count,
+                 DTBState& state,
+                 int depth,
+                 int max_spawn_depth) {
+    const bool spawn_ok = depth < max_spawn_depth;
+    const int next_depth = depth + 1;
+    for (std::size_t k = 0; k < count; ++k)
+    {
+        const int q = qs[k];
+        const int r = rs[k];
+        MIXDEX_OMP_TASK_IF_SHARED(spawn_ok, state) {
+            dtb_recurse(q, r, state, next_depth, max_spawn_depth);
+        }
+    }
+    if (spawn_ok)
+    {
+        MIXDEX_OMP_TASKWAIT
+    }
+}
+
 template <std::size_t N>
 void visit_children(
     int (&qs)[N], int (&rs)[N], DTBState& state, int depth, int max_spawn_depth, bool rank) {
@@ -98,17 +121,7 @@ void visit_children(
         }
         sort_pairs(qs, rs, lbs);
     }
-    const bool spawn_ok = depth < max_spawn_depth;
-    const int next_depth = depth + 1;
-    for (std::size_t k = 0; k < N; ++k)
-    {
-        MIXDEX_OMP_TASK_IF_SHARED(spawn_ok, state)
-        dtb_recurse(qs[k], rs[k], state, next_depth, max_spawn_depth);
-    }
-    if (spawn_ok)
-    {
-        MIXDEX_OMP_TASKWAIT
-    }
+    visit_pairs(qs, rs, N, state, depth, max_spawn_depth);
 }
 
 void dtb_recurse(Idx qnode_idx, Idx rnode_idx, DTBState& state, int depth, int max_spawn_depth) {
@@ -196,8 +209,9 @@ void boruvka_iteration(DTBState& state) {
         {
             int q = qs[k];
             int r = rs[k];
-            MIXDEX_OMP_TASK_SHARED(state)
-            dtb_recurse(q, r, state, 1, max_spawn_depth);
+            MIXDEX_OMP_TASK_SHARED(state) {
+                dtb_recurse(q, r, state, 1, max_spawn_depth);
+            }
         }
         MIXDEX_OMP_TASKWAIT
     })
