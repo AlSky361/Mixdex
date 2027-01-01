@@ -4,7 +4,42 @@ import argparse
 from itertools import zip_longest
 import json
 from pathlib import Path
+import os
+import subprocess
 import sys
+
+
+TOOLCHAINS = (
+    ('linux-gcc', 'ubuntu-latest', 'gcc', 'g++'),
+    ('linux-clang', 'ubuntu-latest', '/usr/bin/clang', '/usr/bin/clang++'),
+    ('macos-apple-clang', 'macos-latest', 'clang', 'clang++'),
+    ('macos-gcc', 'macos-latest', '', ''),
+    ('windows-msvc', 'windows-latest', '', ''),
+)
+THREADS = (1, 2, 4, 8, 16)
+
+
+def configurations():
+    for tool, runner, cc, cxx in TOOLCHAINS:
+        for enabled in (False, True):
+            yield dict(name=tool + ('-omp' if enabled else '-serial'), tool=tool,
+                       os=runner, cc=cc, cxx=cxx, openmp=enabled)
+
+
+def thread_counts(config):
+    return THREADS if config['openmp'] else (1,)
+
+
+def record(name, build):
+    config = next(item for item in configurations() if item['name'] == name)
+    directory = build / 'snapshots'
+    directory.mkdir(exist_ok=True)
+    for count in thread_counts(config):
+        # Start a fresh runtime so it reads the requested team size at startup.
+        env = dict(os.environ, OMP_NUM_THREADS=str(count), OMP_DYNAMIC='FALSE')
+        output = directory / f'{name}-{count}.jsonl'
+        subprocess.run([sys.executable, __file__, '--build', build, '--write', output],
+                       env=env, check=True)
 
 
 def exact(value):
@@ -59,12 +94,13 @@ def write_snapshot(build, output):
 
 
 def compare(directory):
-    reference = directory / 'linux-no-openmp-1.jsonl'
+    reference = directory / 'linux-gcc-serial-1.jsonl'
     expected = reference.read_bytes().splitlines()
     if not expected:
         raise ValueError('Empty reference snapshot')
-    for name in ('linux-no-openmp-1', 'linux-clang-1', 'windows-msvc-1',
-                 'linux-gcc-1', 'linux-gcc-4', 'macos-apple-clang-1', 'macos-apple-clang-4'):
+    names = [f"{config['name']}-{count}" for config in configurations()
+             for count in thread_counts(config)]
+    for name in names:
         actual = (directory / f'{name}.jsonl').read_bytes().splitlines()
         for line, (a, b) in enumerate(zip_longest(expected, actual), 1):
             if a != b:
@@ -80,11 +116,17 @@ def compare(directory):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--matrix', action='store_true')
+    mode.add_argument('--record')
     mode.add_argument('--compare', type=Path)
     mode.add_argument('--write', type=Path)
     parser.add_argument('--build', type=Path, default=Path('build'))
     args = parser.parse_args()
-    if args.compare:
+    if args.matrix:
+        print(json.dumps({'include': list(configurations())}))
+    elif args.record:
+        record(args.record, args.build)
+    elif args.compare:
         compare(args.compare)
     else:
         write_snapshot(args.build, args.write)

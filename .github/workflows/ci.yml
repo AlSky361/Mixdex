@@ -5,18 +5,22 @@ permissions:
   contents: read
 
 jobs:
+  configurations:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        run: echo "matrix=$(python3 tests/reproducibility.py --matrix)" >> "$GITHUB_OUTPUT"
+
   build-test:
+    needs: configurations
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: linux-gcc,         os: ubuntu-latest, cc: gcc,   cxx: g++, cmake_args: "-DUSE_OPENMP=ON" }
-          - { name: linux-clang,       os: ubuntu-latest, cc: clang, cxx: clang++, cmake_args: "-DUSE_OPENMP=OFF" }
-          - { name: linux-no-openmp,   os: ubuntu-latest, cc: gcc,   cxx: g++, cmake_args: "-DUSE_OPENMP=OFF" }
-          - { name: macos-apple-clang, os: macos-latest, cmake_args: "-DUSE_OPENMP=ON" }
-          - { name: windows-msvc,      os: windows-latest, cmake_args: "-DUSE_OPENMP=OFF" }
+      matrix: ${{ fromJSON(needs.configurations.outputs.matrix) }}
     defaults:
       run:
         shell: bash
@@ -30,14 +34,40 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: "3.12" }
       - name: libomp (macOS)
-        if: runner.os == 'macOS'
+        if: matrix.tool == 'macos-apple-clang' && matrix.openmp
         run: brew install libomp
+      - name: Select Homebrew GCC
+        if: matrix.tool == 'macos-gcc'
+        run: |
+          brew list --versions gcc || brew install gcc
+          prefix=$(brew --prefix gcc)
+          cxx=$(find "$prefix/bin" -name 'g++-[0-9]*' -print -quit)
+          test -x "$cxx"
+          echo "CXX=$cxx" >> "$GITHUB_ENV"
+          echo "CC=$prefix/bin/gcc-${cxx##*-}" >> "$GITHUB_ENV"
+      - name: Install Clang OpenMP runtime
+        if: matrix.tool == 'linux-clang' && matrix.openmp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libomp-dev
+      - name: Locate MSVC OpenMP runtime
+        if: runner.os == 'Windows' && matrix.openmp
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dll = Get-ChildItem "$vs\VC" -Filter libomp140.x86_64.dll -Recurse |
+            Where-Object { $_.DirectoryName -match '[\\/]x64([\\/]|$)' } |
+            Select-Object -First 1
+          if (!$dll) { throw 'MSVC x64 OpenMP runtime not found' }
+          $dll.DirectoryName >> $env:GITHUB_PATH
+          New-Item -ItemType Directory -Force build | Out-Null
+          Copy-Item $dll.FullName build
       - name: Python dependencies
         run: pip install -r requirements-test.txt cmake build
       - name: Configure
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_NATIVE=OFF -DMIXDEX_BUILD_TESTS=ON \
-                -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" ${{ matrix.cmake_args }}
+                -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" -DUSE_OPENMP=${{ matrix.openmp && 'ON' || 'OFF' }}
       - name: Build
         run: cmake --build build --config Release -j 4
       - name: C++ tests
@@ -49,14 +79,7 @@ jobs:
       - name: Record deterministic results
         env:
           CONFIG: ${{ matrix.name }}
-          OPENMP: ${{ contains(matrix.cmake_args, '-DUSE_OPENMP=ON') }}
-          OMP_DYNAMIC: "FALSE"
-        run: |
-          mkdir -p build/snapshots
-          OMP_NUM_THREADS=1 python tests/reproducibility.py --write "build/snapshots/$CONFIG-1.jsonl"
-          if [[ "$OPENMP" == "true" ]]; then
-            OMP_NUM_THREADS=4 python tests/reproducibility.py --write "build/snapshots/$CONFIG-4.jsonl"
-          fi
+        run: python tests/reproducibility.py --record "$CONFIG"
       - uses: actions/upload-artifact@v4
         with:
           name: results-${{ matrix.name }}
