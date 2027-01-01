@@ -1,5 +1,12 @@
 name: ci
-on: [push, pull_request]
+on:
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -40,11 +47,6 @@ jobs:
         if: matrix.tool == 'macos-gcc'
         run: |
           brew list --versions gcc || brew install gcc
-          prefix=$(brew --prefix gcc)
-          cxx=$(find "$prefix/bin" -name 'g++-[0-9]*' -print -quit)
-          test -x "$cxx"
-          echo "CXX=$cxx" >> "$GITHUB_ENV"
-          echo "CC=$prefix/bin/gcc-${cxx##*-}" >> "$GITHUB_ENV"
       - name: Install Clang OpenMP runtime
         if: matrix.tool == 'linux-clang' && matrix.openmp
         run: |
@@ -60,39 +62,20 @@ jobs:
             Select-Object -First 1
           if (!$dll) { throw 'MSVC x64 OpenMP runtime not found' }
           $dll.DirectoryName >> $env:GITHUB_PATH
-          New-Item -ItemType Directory -Force build | Out-Null
-          Copy-Item $dll.FullName build
+          "MIXDEX_OMP_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
       - name: Python dependencies
         run: pip install -r requirements-test.txt cmake build
-      - name: Configure
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_NATIVE=OFF -DMIXDEX_BUILD_TESTS=ON \
-                -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" -DUSE_OPENMP=${{ matrix.openmp && 'ON' || 'OFF' }}
-      - name: Build
-        run: cmake --build build --config Release -j 4
-      - name: C++ tests
-        run: ctest --test-dir build -C Release --output-on-failure --timeout 300
-      - name: Python tests
-        run: |
-          export MIXDEX_BUILD_DIR=build
-          python -m pytest -q
-      - name: Record deterministic results
+      - name: Build, test and compare native results
         env:
           CONFIG: ${{ matrix.name }}
-        run: python tests/reproducibility.py --record "$CONFIG"
+        run: python tests/ci.py "$CONFIG"
       - uses: actions/upload-artifact@v4
         with:
           name: results-${{ matrix.name }}
-          path: build/snapshots/*.jsonl
+          path: build/ci/${{ matrix.name }}/snapshots/*.jsonl
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-      - name: Installed C++ consumer
-        run: |
-          cmake --install build --config Release --prefix "$PWD/installed-cpp" --component CppDevelopment
-          cmake -S tests/install -B consumer -DCMAKE_PREFIX_PATH="$PWD/installed-cpp"
-          cmake --build consumer --config Release -j 4
-          ctest --test-dir consumer -C Release --output-on-failure
       - name: Build wheel from source archive
         run: python -m build
       - name: Installed wheel smoke test
@@ -192,3 +175,24 @@ jobs:
             echo "Intentional race detected as expected: $mode"
           done
           ctest --test-dir build-tsan --output-on-failure --timeout 600
+
+  required:
+    name: CI required
+    if: ${{ always() }}
+    needs: [configurations, build-test, compare-results, cpp-naming, tsan]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every dependency to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+
+          jobs = json.loads(os.environ["RESULTS"])
+          for name, job in jobs.items():
+              print(name, job["result"])
+          if not jobs or any(job["result"] != "success" for job in jobs.values()):
+              raise SystemExit(1)
+          PYTHON
