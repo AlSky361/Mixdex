@@ -1,0 +1,14 @@
+**
+!requirements-test.txt
+!CMakeLists.txt
+!LICENSE
+!LICENSES/
+!THIRD_PARTY_NOTICES.md
+!pytest.ini
+!cmake/
+!include/
+!src/
+!python/
+!tests/
+**/__pycache__/
+**/*.pyc

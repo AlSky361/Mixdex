@@ -46,6 +46,39 @@ For heavily oversubscribed OpenMP tests, use OMP_WAIT_POLICY=PASSIVE and
 KMP_BLOCKTIME=0 to avoid expensive spinning. Native CPU flags are off by default. Python packaging uses scikit-build-core; wheels are specific to the Python ABI,
 OS and architecture used to build them.
 
+## Pull request checks
+
+Use a short branch from `dev`, such as `fix-msvc-openmp`. Open a pull request
+against `dev`. Each update reruns CI and cancels superseded runs for that
+pull request. The workflow also supports manual runs. Use `CI required` as
+the required status check. It fails if any dependency fails or is skipped.
+
+After installing the dependencies above, run a configuration from the repository root:
+
+```sh
+python3 tests/ci.py --help
+python3 tests/ci.py macos-apple-clang-omp
+```
+
+With no arguments, the script runs every configuration for the current OS.
+On macOS this requires Apple Clang and Homebrew packages `gcc` and `libomp`.
+On Windows, set `MIXDEX_OMP_DLL` to the full path of the x64 MSVC OpenMP
+runtime DLL and add its directory to `PATH` for the parallel build.
+
+To run the Linux checks in Docker, rebuild the image after source changes:
+
+```sh
+docker build -f tests/linux.Dockerfile -t mixdex-check:local .
+docker run --rm mixdex-check:local linux-gcc-omp
+```
+
+Omit `linux-gcc-omp` to run GCC and Clang with and without OpenMP. Docker
+uses the host architecture by default. Each configuration builds Release
+under `build/ci`, runs CTest and pytest, records deterministic results and
+tests an installed C++ consumer. The local comparison covers the selected
+configurations only. Actions also tests wheel installation, compares the
+entire matrix, checks C++ naming and runs ThreadSanitizer.
+
 ## Test layout
 
 Register each C++ suite as `mixdex_add_test(name)` in `CMakeLists.txt`. Its source

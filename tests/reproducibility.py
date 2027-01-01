@@ -95,13 +95,18 @@ def write_snapshot(build, output):
 
 def compare(directory):
     reference = directory / 'linux-gcc-serial-1.jsonl'
+    names = [f"{config['name']}-{count}" for config in configurations()
+             for count in thread_counts(config)]
+    compare_files(reference, [directory / f'{name}.jsonl' for name in names])
+
+
+def compare_files(reference, paths):
     expected = reference.read_bytes().splitlines()
     if not expected:
         raise ValueError('Empty reference snapshot')
-    names = [f"{config['name']}-{count}" for config in configurations()
-             for count in thread_counts(config)]
-    for name in names:
-        actual = (directory / f'{name}.jsonl').read_bytes().splitlines()
+    for path in paths:
+        name = path.stem
+        actual = path.read_bytes().splitlines()
         for line, (a, b) in enumerate(zip_longest(expected, actual), 1):
             if a != b:
                 key = json.loads(a or b)[:2]
