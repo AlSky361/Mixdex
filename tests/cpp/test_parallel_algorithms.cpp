@@ -97,7 +97,7 @@ Outputs run_all(const Dataset& data) {
 
 bool same(const HDBSCANResult& a, const HDBSCANResult& b) {
     return a.labels == b.labels && a.outlier_scores == b.outlier_scores &&
-           a.cluster_stabilities.size() == b.cluster_stabilities.size();
+           a.cluster_stabilities == b.cluster_stabilities;
 }
 
 void check_lof_after_replacement() {

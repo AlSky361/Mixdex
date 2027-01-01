@@ -3,7 +3,9 @@
 
 #pragma once
 #include <atomic>
+#include <cstdint>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <type_traits>
@@ -24,25 +26,20 @@ enum class Schedule {
 
 namespace detail {
 
-/// @brief Transfers the first captured worker exception out of a parallel loop.
+/// @brief Transfers the lowest-index worker exception out of a parallel loop.
 class ExceptionSink {
 public:
-    /// @return Whether a worker has reported an exception so far.
-    bool failed() const noexcept {
-        return failed_.load(std::memory_order_relaxed);
-    }
-
+    /// @param index Logical iteration index, independent of scheduling.
+    /// @param f Callback skipped if a lower index has already failed.
     template <class F>
-
-    /// @param f Callback to run unless a failure was observed; thrown exceptions are captured.
-    void run(F&& f) noexcept {
-        if (failed())
+    void run(std::uintmax_t index, F&& f) noexcept {
+        if (index >= limit_.load(std::memory_order_relaxed))
         {
             return;
         }
         try
         { f(); } catch (...)
-        { capture(); }
+        { capture(index); }
     }
 
     /// @brief Rethrows the saved exception after all workers have joined.
@@ -54,18 +51,18 @@ public:
     }
 
 private:
-    void capture() noexcept {
+    void capture(std::uintmax_t index) noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!first_)
+        if (index < limit_.load(std::memory_order_relaxed))
         {
             first_ = std::current_exception();
+            limit_.store(index, std::memory_order_relaxed);
         }
-        failed_.store(true, std::memory_order_relaxed);
     }
 
     std::mutex mutex_;  // Serializes exception capture.
     std::exception_ptr first_;
-    std::atomic<bool> failed_{false};  // Skips new work; callbacks already running may finish.
+    std::atomic<std::uintmax_t> limit_{std::numeric_limits<std::uintmax_t>::max()};
 };
 
 /// @brief Selects a work schedule at compile time.
@@ -115,7 +112,7 @@ void parallel_loop(I count, F&& run, ScheduleTag<S>) {
 /// @param f Callback accepting a signed index; calls may run concurrently.
 /// @throws std::invalid_argument If n is negative.
 /// @throws std::length_error If n exceeds the callback index range.
-/// Worker exceptions are propagated after the loop.
+/// The lowest failing iteration supplies the exception after all workers join.
 template <Schedule S = Schedule::Dynamic, class N, class F>
 void parallel_for(N n, F&& f) {
     static_assert(std::is_integral_v<N> && !std::is_same_v<N, bool>,
@@ -135,7 +132,7 @@ void parallel_for(N n, F&& f) {
     detail::parallel_loop(
         count,
         [&](I& i) {
-            sink.run([&] {
+            sink.run(static_cast<std::uintmax_t>(i), [&] {
                 f(i);
             });
         },

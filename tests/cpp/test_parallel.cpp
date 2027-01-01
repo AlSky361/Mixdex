@@ -76,18 +76,18 @@ void check_schedule() {
 void check_parallel_failures() {
     detail::ExceptionSink sink;
     std::barrier both_running(2);
-    auto work = [&](const char* message) {
-        sink.run([&] {
+    auto work = [&](unsigned index, const char* message) {
+        sink.run(index, [&] {
             both_running.arrive_and_wait();
             throw std::runtime_error(message);
         });
     };
-    std::thread first(work, "first");
-    std::thread second(work, "second");
+    std::thread first(work, 0U, "first");
+    std::thread second(work, 1U, "second");
     first.join();
     second.join();
 
-    sink.run([] {
+    sink.run(2, [] {
         MIXDEX_CHECK(false);
     });
     check_throws_matching<std::runtime_error>(
@@ -95,7 +95,7 @@ void check_parallel_failures() {
             sink.rethrow_if_failed();
         },
         [](std::string_view message) {
-            return message == "first" || message == "second";
+            return message == "first";
         });
 }
 
