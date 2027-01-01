@@ -319,7 +319,7 @@ void merge_cat_present(BallTree::Node& parent,
 
 }  // namespace
 
-int BallTree::build(Idx low, Idx high) {
+int BallTree::build(Idx low, Idx high, std::vector<int>& scratch) {
     const Idx ni =
         detail::checked_index_size(nodes_.size() + 1, "BallTree: node count exceeds int capacity") -
         1;
@@ -367,30 +367,36 @@ int BallTree::build(Idx low, Idx high) {
 
     bool use_num = has_num && (!has_cat || num_score >= cat_score);
 
+    const auto split = [&](auto col) {
+        const auto less = [&](int a, int b) {
+            return col[a] < col[b] || (col[a] == col[b] && a < b);
+        };
+        std::copy(indices_.begin() + low, indices_.begin() + high, scratch.begin() + low);
+        std::nth_element(
+            scratch.begin() + low, scratch.begin() + mid, scratch.begin() + high, less);
+        const int pivot = scratch[mid];
+        // Preserve row order in both children, including for center sums.
+        int left = low;
+        int right = mid;
+        for (int i = low; i < high; ++i)
+        {
+            const int row = indices_[i];
+            scratch[less(row, pivot) ? left++ : right++] = row;
+        }
+        std::copy(scratch.begin() + low, scratch.begin() + high, indices_.begin() + low);
+    };
     if (use_num)
     {
-        auto col = data_.col_num_span(num_axis);
-        std::nth_element(indices_.begin() + low,
-                         indices_.begin() + mid,
-                         indices_.begin() + high,
-                         [&](int a, int b) {
-                             return col[a] < col[b];
-                         });
+        split(data_.col_num_span(num_axis));
     }
     else
     {
-        assert(has_cat);  // Distinct rows in an internal node require a feature.
-        auto col = data_.col_cat_span(cat_axis);
-        std::nth_element(indices_.begin() + low,
-                         indices_.begin() + mid,
-                         indices_.begin() + high,
-                         [&](int a, int b) {
-                             return col[a] < col[b];
-                         });
+        assert(has_cat);
+        split(data_.col_cat_span(cat_axis));
     }
 
-    const Idx left_ni = build(low, mid);
-    const Idx right_ni = build(mid, high);
+    const Idx left_ni = build(low, mid, scratch);
+    const Idx right_ni = build(mid, high, scratch);
 
     std::span<double> parent_lo(bbox_lo_flat_.data() + static_cast<std::size_t>(ni) * n_num, n_num);
     std::span<double> parent_hi(bbox_hi_flat_.data() + static_cast<std::size_t>(ni) * n_num, n_num);
@@ -461,7 +467,8 @@ BallTree::BallTree(const Dataset& data, int leaf_size, Summaries summaries) :
     bbox_lo_flat_.reserve(bbox_size);
     bbox_hi_flat_.reserve(bbox_size);
 
-    root_ = build(0, n);
+    std::vector<int> scratch(n);
+    root_ = build(0, n, scratch);
 }
 
 }  // namespace mixdex

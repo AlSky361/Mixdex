@@ -273,6 +273,43 @@ void check_left_pair(const Dataset& data, Idx second) {
     MIXDEX_CHECK(std::max(rows[0], rows[1]) == second);
 }
 
+void check_seeded_coordinates() {
+    const auto sample = make_synthetic(SyntheticParams{});
+    const auto row = sample.dataset.row_num_span(0);
+    MIXDEX_CHECK(row[0] == -0x1.27b99ed3ae23dp-3);
+    MIXDEX_CHECK(row[1] == 0x1.f4f338b593dedp-6);
+}
+
+void check_canonical_split() {
+    const std::vector<int> expected{1, 2, 4, 0, 3, 5};
+    Dataset numeric({1, 0, 0, 1, 0, 0},
+                    {0, 0, 1, 1, 2, 3},
+                    6,
+                    1,
+                    1,
+                    {FeatureType::Numeric, FeatureType::Categorical},
+                    {NumericType::Continuous},
+                    {"x", "code"});
+    numeric.set_weights({10.0, 1.0});
+    MIXDEX_CHECK(BallTree(numeric, 3).indices() == expected);
+
+    Dataset categorical({},
+                        {1, 0, 0, 0, 0, 1, 1, 1, 0, 2, 0, 3},
+                        6,
+                        0,
+                        2,
+                        {FeatureType::Categorical, FeatureType::Categorical},
+                        {},
+                        {"x", "code"});
+    categorical.set_weights({10.0, 1.0});
+    MIXDEX_CHECK(BallTree(categorical, 3).indices() == expected);
+
+    const Dataset pair(
+        {2, 0}, {}, 2, 1, 0, {FeatureType::Numeric}, {NumericType::Continuous}, {"x"});
+    const BallTree tree(pair, 1);
+    MIXDEX_CHECK(tree.nodes()[tree.root()].center_idx == 0);
+}
+
 void check_split_normalization() {
     // Unequal codes contribute four pairs. Numeric differences sum to 3.75.
     Dataset data({0.0, 0.125, 0.875, 1.0},
@@ -599,6 +636,8 @@ int main() {
     check_dataset_validation_and_cleanup();
     check_external_set_bounds();
     check_search_edge_cases();
+    check_seeded_coordinates();
+    check_canonical_split();
     check_split_normalization();
     check_split_range();
     check_sparse_category_codes();

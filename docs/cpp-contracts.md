@@ -2,6 +2,27 @@
 
 [Project overview](../README.md) · [API index](api.md)
 
+## Reproducibility
+
+Use identical ordered rows, feature and category codes, weights, parameters and
+seed. The CMake targets disable floating-point contraction on GCC and Clang
+and select strict floating-point arithmetic on MSVC. Use IEEE binary64 with
+round-to-nearest and gradual underflow.
+
+- BallTree keeps the first maximum in feature scan order (numeric first).
+  Median partitions break value ties by row index. Each child retains increasing
+  row order until its own split, so center sums and equal-distance center
+  choices follow row order. Construction reuses one temporary index per row.
+- For independent iterations, parallel_for rethrows the exception from the
+  lowest failing index after workers join. Callback side effects and execution
+  order are unspecified.
+- Use deterministic MST mode (the default) for reproducible tied edges.
+  Timing, traversal counters and the explicitly relaxed MST mode are excluded.
+- Synthetic samples use the high 53 bits of MT19937-64, a polar transform
+  and a fixed [logarithm series](https://dlmf.nist.gov/4.6.E4).
+  Seeds from versions using a standard-library normal distribution can
+  produce different samples. Archive input data for historical comparisons.
+
 <a id="numeric-types-and-errors"></a>
 
 ## Numeric types and errors

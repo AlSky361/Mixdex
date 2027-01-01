@@ -218,7 +218,7 @@ private:
 
     double distance_lb(const RowView& q, Idx node_idx, double* order = nullptr) const;
 
-    int build(Idx low, Idx high);
+    int build(Idx low, Idx high, std::vector<int>& scratch);
 
     struct SearchBounds {
         double order;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <random>
 #include <span>
 #include <stdexcept>
@@ -17,6 +18,64 @@
 namespace mixdex {
 
 namespace {
+
+constexpr int kLastOddPower = 23;
+constexpr int kDiscardBits = std::mt19937_64::word_size - std::numeric_limits<double>::digits;
+constexpr double kSignedUnitStep = 0x1p-52;
+
+// DLMF 4.6.4. Range reduction keeps |z| below 0.172.
+double polar_log(double x) {
+    int exponent;
+    double m = std::frexp(x, &exponent);
+    if (m < std::numbers::sqrt2 / 2.0)
+    {
+        m *= 2.0;
+        --exponent;
+    }
+    const double z = (m - 1.0) / (m + 1.0);
+    const double square = z * z;
+    double sum = 0.0;
+    for (int power = kLastOddPower; power > 0; power -= 2)
+    {
+        sum = 1.0 / power + square * sum;
+    }
+    return exponent * std::numbers::ln2 + 2.0 * z * sum;
+}
+
+// Marsaglia–Bray polar method with a fixed engine-to-double mapping.
+class Gaussian {
+public:
+    double operator()(std::mt19937_64& rng) {
+        if (has_spare_)
+        {
+            has_spare_ = false;
+            return spare_;
+        }
+        for (;;)
+        {
+            const double x = coordinate(rng);
+            const double y = coordinate(rng);
+            const double radius = x * x + y * y;
+            if (radius < 1.0)
+            {
+                const double factor = std::sqrt(-2.0 * polar_log(radius) / radius);
+                spare_ = y * factor;
+                has_spare_ = true;
+                return x * factor;
+            }
+        }
+    }
+
+private:
+    static double coordinate(std::mt19937_64& rng) {
+        // Midpoints exclude zero, so the polar radius is strictly positive.
+        return (static_cast<double>(rng() >> kDiscardBits) * kSignedUnitStep - 1.0) +
+               kSignedUnitStep / 2.0;
+    }
+
+    bool has_spare_ = false;
+    double spare_ = 0.0;
+};
 
 struct Dimensions {
     std::size_t numeric;
@@ -155,7 +214,7 @@ void append_numeric_sample(std::span<const double> center,
                            std::size_t d_num,
                            const SyntheticParams& params,
                            std::mt19937_64& rng,
-                           std::normal_distribution<double>& gaussian,
+                           Gaussian& gaussian,
                            std::vector<double>& numeric) {
     for (std::size_t axis = 0; axis < center.size(); ++axis)
     {
@@ -176,7 +235,7 @@ Samples sample_clusters(const SyntheticParams& p, Dimensions dimensions) {
     const auto sizes = cluster_sizes(p.n, p.n_clusters, p.cluster_density);
     const auto centers = cluster_centers(p.n_clusters, center_axes, p.separation, p.cluster_std);
     std::mt19937_64 rng(p.seed);
-    std::normal_distribution<double> gauss(0.0, 1.0);
+    Gaussian gauss;
 
     Samples samples;
     samples.numeric.reserve(detail::checked_size_product(p.n, dimensions.numeric));

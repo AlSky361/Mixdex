@@ -103,9 +103,11 @@ install(FILES cmake/mixdexOpenMP.cmake ${CMAKE_CURRENT_BINARY_DIR}/mixdexConfig.
     ${CMAKE_CURRENT_BINARY_DIR}/mixdexConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mixdex COMPONENT CppDevelopment)
 
-# Keep full and bounded distances identical at inclusive radius cutoffs.
+# Keep arithmetic order identical in the library and inline algorithms.
 if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND NOT MSVC)
-    set_property(SOURCE src/distance.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+    target_compile_options(mixdex_lib PUBLIC -fno-fast-math -ffp-contract=off)
+elseif(MSVC)
+    target_compile_options(mixdex_lib PUBLIC /fp:strict)
 endif()
 
 if(MSVC)
