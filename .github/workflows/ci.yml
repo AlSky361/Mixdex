@@ -39,7 +39,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
-        with: { python-version: "3.12" }
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-test.txt
+            pyproject.toml
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          for tool in ninja ccache; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+          done
       - name: libomp (macOS)
         if: matrix.tool == 'macos-apple-clang' && matrix.openmp
         run: brew install libomp
@@ -51,7 +64,30 @@ jobs:
         if: matrix.tool == 'linux-clang' && matrix.openmp
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libomp-dev
+          sudo apt-get install -y clang libomp-dev ccache ninja-build
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux' && (matrix.tool != 'linux-clang' || matrix.openmp == false)
+        run: |
+          if ! command -v ccache >/dev/null || ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ccache ninja-build
+          fi
+      - name: Configure incremental builds
+        if: runner.os != 'Windows'
+        run: |
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$RUNNER_TEMP/mixdex-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=350M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+      - name: Cache compiled objects
+        if: runner.os != 'Windows'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/mixdex-ccache
+          key: cxx-v1-${{ runner.arch }}-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/bindings/**', 'tests/cpp/**', 'tests/install/**', 'pyproject.toml') }}
+          restore-keys: |
+            cxx-v1-${{ runner.arch }}-${{ matrix.name }}-
       - name: Locate MSVC OpenMP runtime
         if: runner.os == 'Windows' && matrix.openmp
         shell: pwsh
@@ -77,8 +113,11 @@ jobs:
           overwrite: true
           retention-days: 7
       - name: Build wheel from source archive
+        # The wheel always disables OpenMP in pyproject.toml.
+        if: matrix.openmp == false
         run: python -m build
       - name: Installed wheel smoke test
+        if: matrix.openmp == false
         run: |
           python -m pip install --no-deps --target installed-python dist/*.whl
           PYTHONPATH="$PWD/installed-python" python tests/install/wheel_smoke.py
