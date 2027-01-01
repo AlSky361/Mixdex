@@ -17,7 +17,7 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def check(config):
+def check(config, build_only):
     name = config['name']
     build = Path('build/ci') / name
     prefix = (build / 'installed').resolve()
@@ -37,6 +37,8 @@ def check(config):
     if sys.platform == 'win32' and config['openmp']:
         shutil.copy2(os.environ['MIXDEX_OMP_DLL'], build)
     run(*native)
+    if build_only:
+        return []
     run(*tests, '--test-dir', build)
     os.environ['MIXDEX_BUILD_DIR'] = str(build.resolve())
     run(sys.executable, '-m', 'pytest', '-q')
@@ -56,13 +58,16 @@ def main():
     platform = {'darwin': 'macos', 'linux': 'linux', 'win32': 'windows'}[sys.platform]
     available = {c['name']: c for c in configurations() if c['tool'].startswith(platform + '-')}
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--build-only', action='store_true', help='Compile without running checks')
     parser.add_argument('names', nargs='*', help='Configurations: ' + ', '.join(available))
-    names = parser.parse_args().names or list(available)
+    args = parser.parse_args()
+    names = args.names or list(available)
     for name in names:
         if name not in available:
             parser.error(f'Unsupported configuration on {platform}: {name}')
-    files = [path for name in names for path in check(available[name])]
-    compare_files(files[0], files)
+    files = [path for name in names for path in check(available[name], args.build_only)]
+    if not args.build_only:
+        compare_files(files[0], files)
 
 
 if __name__ == '__main__':
