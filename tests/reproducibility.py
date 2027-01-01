@@ -10,7 +10,7 @@ import sys
 
 
 TOOLCHAINS = (
-    ('linux-gcc', 'ubuntu-latest', 'gcc', 'g++'),
+    ('linux-gcc', 'ubuntu-24.04', 'gcc', 'g++'),
     ('linux-clang', 'ubuntu-latest', '/usr/bin/clang', '/usr/bin/clang++'),
     ('macos-apple-clang', 'macos-latest', 'clang', 'clang++'),
     ('macos-gcc', 'macos-latest', '', ''),
@@ -24,6 +24,12 @@ def configurations():
         for enabled in (False, True):
             yield dict(name=tool + ('-omp' if enabled else '-serial'), tool=tool,
                        os=runner, cc=cc, cxx=cxx, openmp=enabled)
+
+
+def ci_configurations():
+    """One native OpenMP build per OS. The wheel supplies the serial build."""
+    tools = {'linux-gcc', 'macos-apple-clang', 'windows-msvc'}
+    return [config for config in configurations() if config['tool'] in tools and config['openmp']]
 
 
 def thread_counts(config):
@@ -94,9 +100,9 @@ def write_snapshot(build, output):
 
 
 def compare(directory):
-    reference = directory / 'linux-gcc-serial-1.jsonl'
-    names = [f"{config['name']}-{count}" for config in configurations()
-             for count in thread_counts(config)]
+    reference = directory / 'linux-gcc-omp-1.jsonl'
+    names = [f"{config['name']}-{count}" for config in ci_configurations() for count in THREADS]
+    names.extend(f"{config['tool']}-serial-1" for config in ci_configurations())
     compare_files(reference, [directory / f'{name}.jsonl' for name in names])
 
 
@@ -128,7 +134,7 @@ if __name__ == '__main__':
     parser.add_argument('--build', type=Path, default=Path('build'))
     args = parser.parse_args()
     if args.matrix:
-        print(json.dumps({'include': list(configurations())}))
+        print(json.dumps({'include': ci_configurations()}))
     elif args.record:
         record(args.record, args.build)
     elif args.compare:

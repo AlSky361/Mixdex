@@ -48,10 +48,27 @@ OS and architecture used to build them.
 
 ## Pull request checks
 
-Use a short branch from `dev`, such as `fix-msvc-openmp`. Open a pull request
-against `dev`. Each update reruns CI and cancels superseded runs for that
-pull request. The workflow also supports manual runs. Use `CI required` as
-the required status check. It fails if any dependency fails or is skipped.
+Open pull requests against `dev` and require the `CI required` status.
+Changes confined to `README.md`, `docs/**/*.md` and
+`.github/pull_request_template.md` skip builds and tests automatically.
+The planner checks both paths of a rename. An unavailable or capped file
+comparison triggers full CI. No labels or commit directives are required.
+
+Full CI runs one build job per operating system with OpenMP enabled.
+Linux uses GCC, macOS uses Apple Clang and Windows uses MSVC. Each job
+also builds a serial wheel from the source archive, runs the installed
+wheel smoke test and pytest, and records serial results. The final job
+compares 18 snapshots across the three systems (serial and 1, 2, 4, 8
+and 16 OpenMP threads on each).
+
+Linux also checks formatting and naming, runs serial CTest under ASan
+and UBSan, and runs OpenMP CTest under ThreadSanitizer with Archer.
+The line coverage summary measures the serial C++ tests for `src/` and
+`include/`. It excludes the Python tests and sets no minimum percentage.
+
+To seed shared compiler caches, manually run `ci` on `dev` with
+`warm_cache` enabled. This only compiles on cache misses for Linux and
+macOS and reports `Cache ready`. Normal pull requests require `CI required`.
 
 After installing the dependencies above, run a configuration from the repository root:
 
@@ -76,8 +93,7 @@ Omit `linux-gcc-omp` to run GCC and Clang with and without OpenMP. Docker
 uses the host architecture by default. Each configuration builds Release
 under `build/ci`, runs CTest and pytest, records deterministic results and
 tests an installed C++ consumer. The local comparison covers the selected
-configurations only. Actions also tests wheel installation, compares the
-entire matrix, checks C++ naming and runs ThreadSanitizer.
+configurations only. Extra compiler combinations remain available locally.
 
 ## Test layout
 

@@ -3,6 +3,11 @@ on:
   pull_request:
     branches: [dev]
   workflow_dispatch:
+    inputs:
+      warm_cache:
+        description: Populate shared compiler caches on dev without running tests
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
@@ -16,12 +21,49 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      mode: ${{ steps.plan.outputs.mode }}
     steps:
       - uses: actions/checkout@v5
       - id: plan
-        run: echo "matrix=$(python3 tests/reproducibility.py --matrix)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          WARM: ${{ github.event_name == 'workflow_dispatch' && inputs.warm_cache }}
+        run: |
+          mode=full
+          if [[ "$WARM" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/dev ]] || exit 1
+            mode=warm
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            template=.github/pull_request_template.md
+            changes="$RUNNER_TEMP/changes.json"
+            # GitHub compares at most 300 files. A capped list cannot prove eligibility.
+            if gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" > "$changes" &&
+               jq -e --arg template "$template" '
+                 def allowed:
+                   . == "README.md" or . == $template or
+                   (startswith("docs/") and endswith(".md"));
+                 .files | type == "array" and length > 0 and length < 300 and
+                   all(.[]; (.filename | allowed) and
+                     (.status == "added" or .status == "modified" or .status == "removed" or
+                      (.status == "renamed" and (.previous_filename | allowed))))
+               ' "$changes" >/dev/null; then
+              mode=docs
+            fi
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "CI mode: $mode" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$mode" != docs ]]; then
+            matrix=$(python3 tests/reproducibility.py --matrix)
+            if [[ "$mode" == warm ]]; then
+              matrix=$(jq -c '.include |= map(select(.tool != "windows-msvc"))' <<< "$matrix")
+            fi
+            echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          fi
 
   build-test:
+    if: needs.configurations.outputs.mode == 'full' || needs.configurations.outputs.mode == 'warm'
     needs: configurations
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -54,33 +96,25 @@ jobs:
             command -v "$tool" >/dev/null || brew install "$tool"
           done
       - name: libomp (macOS)
-        if: matrix.tool == 'macos-apple-clang' && matrix.openmp
+        if: runner.os == 'macOS'
         run: brew install libomp
-      - name: Select Homebrew GCC
-        if: matrix.tool == 'macos-gcc'
-        run: |
-          brew list --versions gcc || brew install gcc
-      - name: Install Clang OpenMP runtime
-        if: matrix.tool == 'linux-clang' && matrix.openmp
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libomp-dev ccache ninja-build
-      - name: Install build tools (Linux)
-        if: runner.os == 'Linux' && (matrix.tool != 'linux-clang' || matrix.openmp == false)
-        run: |
-          if ! command -v ccache >/dev/null || ! command -v ninja >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y ccache ninja-build
-          fi
+          sudo apt-get install -y ccache ninja-build
       - name: Configure incremental builds
         if: runner.os != 'Windows'
         run: |
-          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
-          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
-          echo "CCACHE_DIR=$RUNNER_TEMP/mixdex-ccache" >> "$GITHUB_ENV"
-          echo "CCACHE_MAXSIZE=350M" >> "$GITHUB_ENV"
-          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          {
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/mixdex-ccache"
+            echo "CCACHE_MAXSIZE=350M"
+            echo "CCACHE_COMPILERCHECK=content"
+          } >> "$GITHUB_ENV"
       - name: Cache compiled objects
+        id: objects
         if: runner.os != 'Windows'
         uses: actions/cache@v5
         with:
@@ -89,7 +123,7 @@ jobs:
           restore-keys: |
             cxx-v1-${{ runner.arch }}-${{ matrix.name }}-
       - name: Locate MSVC OpenMP runtime
-        if: runner.os == 'Windows' && matrix.openmp
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
@@ -99,85 +133,98 @@ jobs:
           if (!$dll) { throw 'MSVC x64 OpenMP runtime not found' }
           $dll.DirectoryName >> $env:GITHUB_PATH
           "MIXDEX_OMP_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
+      - name: Reset compiler counters
+        if: runner.os != 'Windows'
+        run: ccache --zero-stats
+      - name: Populate dev cache
+        if: needs.configurations.outputs.mode == 'warm' && steps.objects.outputs.cache-hit != 'true'
+        env:
+          CONFIG: ${{ matrix.name }}
+        run: |
+          python -m pip install 'pybind11>=3.0' cmake
+          python tests/ci.py --build-only "$CONFIG"
       - name: Python dependencies
+        if: needs.configurations.outputs.mode == 'full'
         run: pip install -r requirements-test.txt cmake build
       - name: Build, test and compare native results
+        if: needs.configurations.outputs.mode == 'full'
         env:
           CONFIG: ${{ matrix.name }}
         run: python tests/ci.py "$CONFIG"
+      - name: Build and test the serial wheel from the source archive
+        if: needs.configurations.outputs.mode == 'full'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "4"
+          SNAPSHOT: build/ci/${{ matrix.name }}/snapshots/${{ matrix.tool }}-serial-1.jsonl
+        run: |
+          python -m build
+          python -m pip install --no-deps --target installed-python dist/*.whl
+          PYTHONPATH="$PWD/installed-python" python tests/install/wheel_smoke.py
+          MIXDEX_BUILD_DIR=installed-python python -m pytest -q
+          python tests/reproducibility.py --build installed-python --write "$SNAPSHOT"
       - uses: actions/upload-artifact@v4
+        if: needs.configurations.outputs.mode == 'full'
         with:
           name: results-${{ matrix.name }}
           path: build/ci/${{ matrix.name }}/snapshots/*.jsonl
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-      - name: Build wheel from source archive
-        # The wheel always disables OpenMP in pyproject.toml.
-        if: matrix.openmp == false
-        run: python -m build
-      - name: Installed wheel smoke test
-        if: matrix.openmp == false
+      - name: Report compiler cache statistics
+        if: always() && runner.os != 'Windows' && steps.objects.outcome == 'success'
+        env:
+          CONFIG: ${{ matrix.name }}
+          EXACT: ${{ steps.objects.outputs.cache-hit }}
         run: |
-          python -m pip install --no-deps --target installed-python dist/*.whl
-          PYTHONPATH="$PWD/installed-python" python tests/install/wheel_smoke.py
+          {
+            echo "### ccache — $CONFIG"
+            echo "Exact Actions cache key: ${EXACT:-miss}"
+            echo '```'
+            ccache --show-stats
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
-  compare-results:
-    name: Cross-platform reproducibility
-    needs: build-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with: { python-version: "3.12" }
-      - uses: actions/download-artifact@v5
-        with:
-          pattern: results-*
-          path: snapshots
-          merge-multiple: true
-      - name: Compare exact outputs across platforms and thread counts
-        run: python tests/reproducibility.py --compare snapshots
-
-  cpp-naming:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with: { python-version: "3.12" }
-      - name: Install Clang and Python headers for analysis
+      - name: Install Linux quality tools
+        if: runner.os == 'Linux' && needs.configurations.outputs.mode == 'full'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-19 clang-tidy-19
-          python -m pip install 'pybind11>=3.0'
-      - name: Configure compile commands
+          sudo apt-get install -y clang-19 llvm-19 clang-tidy-19 libclang-rt-19-dev curl xz-utils
+          python -m pip install clang-format==22.1.1
+      - name: Check C++ formatting
+        if: runner.os == 'Linux' && needs.configurations.outputs.mode == 'full'
+        run: |
+          find include src python/bindings tests -type f \
+            \( -name '*.cpp' -o -name '*.hpp' -o -name '*.ipp' \) -print0 |
+            xargs -0 clang-format --dry-run -Werror
+      - name: Configure compile commands for clang-tidy
+        if: runner.os == 'Linux' && needs.configurations.outputs.mode == 'full'
         run: |
           cmake -S . -B build-naming -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-19 \
                 -DMIXDEX_BUILD_TESTS=ON -DUSE_OPENMP=OFF -DUSE_NATIVE=OFF \
                 -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
       - name: Report C++ naming warnings
+        if: runner.os == 'Linux' && needs.configurations.outputs.mode == 'full'
         run: |
           clang-tidy-19 --verify-config
-          run-clang-tidy-19 -clang-tidy-binary clang-tidy-19 -p build-naming -j 2 -quiet \
+          run-clang-tidy-19 -clang-tidy-binary clang-tidy-19 -p build-naming -j 4 -quiet \
             '/(src|python/bindings|tests)/.*[.]cpp$'
 
-  # C++ ThreadSanitizer checks use Clang, libomp and Archer; Python is not instrumented.
-  tsan:
-    name: linux-clang-tsan
-    runs-on: ubuntu-24.04
-    env:
-      CC: clang-19
-      CXX: clang++-19
-      OMP_WAIT_POLICY: PASSIVE
-      KMP_BLOCKTIME: "0"
-    steps:
-      - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y clang-19 llvm-19 libclang-rt-19-dev cmake curl xz-utils python3
+      - name: Run serial CTest with ASan, UBSan and line coverage
+        if: runner.os == 'Linux' && needs.configurations.outputs.mode == 'full'
+        run: PATH="/usr/lib/llvm-19/bin:$PATH" CXX=clang++-19 bash .github/scripts/check_coverage.sh
       - name: OpenMP runtime for ThreadSanitizer
+        if: runner.os == 'Linux' && needs.configurations.outputs.mode == 'full'
+        env:
+          CC: clang-19
+          CXX: clang++-19
         run: |
           runtime_dir="$RUNNER_TEMP/mixdex-tsan-openmp"
           bash .github/scripts/build_tsan_openmp.sh "$runtime_dir"
           echo "MIXDEX_TSAN_OPENMP_ROOT=$runtime_dir/install" >> "$GITHUB_ENV"
-      - name: Configure and build
+      - name: Build C++ tests with ThreadSanitizer
+        if: runner.os == 'Linux' && needs.configurations.outputs.mode == 'full'
+        env:
+          CC: clang-19
+          CXX: clang++-19
         run: |
           cmake -S . -B build-tsan -DMIXDEX_BUILD_PYTHON=OFF -DUSE_OPENMP=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DUSE_NATIVE=OFF -DMIXDEX_BUILD_TESTS=ON \
                 -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -O1 -g" \
@@ -194,6 +241,10 @@ jobs:
                 -Wl,-rpath,"$MIXDEX_TSAN_OPENMP_ROOT/lib" \
                 -o build-tsan/openmp_runtime_probe
       - name: Check detector and run C++ tests
+        if: runner.os == 'Linux' && needs.configurations.outputs.mode == 'full'
+        env:
+          CC: clang-19
+          CXX: clang++-19
         run: |
           export OMP_NUM_THREADS=4
           export OMP_TOOL_LIBRARIES="$MIXDEX_TSAN_OPENMP_ROOT/lib/libarcher.so"
@@ -216,22 +267,33 @@ jobs:
           ctest --test-dir build-tsan --output-on-failure --timeout 600
 
   required:
-    name: CI required
-    if: ${{ always() }}
-    needs: [configurations, build-test, compare-results, cpp-naming, tsan]
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.warm_cache && 'Cache ready' || 'CI required' }}
+    if: always()
+    needs: [configurations, build-test]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every dependency to succeed
+      - name: Verify the selected checks completed
         env:
-          RESULTS: ${{ toJSON(needs) }}
+          PLAN: ${{ needs.configurations.result }}
+          MODE: ${{ needs.configurations.outputs.mode }}
+          BUILDS: ${{ needs.build-test.result }}
         run: |
-          python3 - <<'PYTHON'
-          import json
-          import os
-
-          jobs = json.loads(os.environ["RESULTS"])
-          for name, job in jobs.items():
-              print(name, job["result"])
-          if not jobs or any(job["result"] != "success" for job in jobs.values()):
-              raise SystemExit(1)
-          PYTHON
+          test "$PLAN" = success
+          case "$MODE:$BUILDS" in
+            docs:skipped|full:success|warm:success) echo "Completed $MODE" ;;
+            *) echo "Unexpected status $MODE:$BUILDS"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v5
+        if: needs.configurations.outputs.mode == 'full'
+      - uses: actions/setup-python@v6
+        if: needs.configurations.outputs.mode == 'full'
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v5
+        if: needs.configurations.outputs.mode == 'full'
+        with:
+          pattern: results-*
+          path: snapshots
+          merge-multiple: true
+      - name: Compare exact outputs across platforms and thread counts
+        if: needs.configurations.outputs.mode == 'full'
+        run: python tests/reproducibility.py --compare snapshots
