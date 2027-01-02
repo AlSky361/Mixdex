@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 import pybind11
 
@@ -15,6 +16,18 @@ from reproducibility import compare_files, configurations, record, thread_counts
 def run(*args):
     print('+', *args, flush=True)
     subprocess.run(args, check=True)
+
+
+def report_slowest_tests(report, summary):
+    cases = ET.parse(report).findall('testcase')
+    durations = [(float(case.attrib['time']), case.attrib['name'])
+                 for case in cases if case.get('status') == 'run']
+    with open(summary, 'a', encoding='utf-8') as stream:
+        print('### Slowest native C++ tests', file=stream)
+        print('| Test | Seconds |', file=stream)
+        print('| --- | ---: |', file=stream)
+        for seconds, name in sorted(durations, reverse=True)[:5]:
+            print(f'| `{name}` | {seconds:.3f} |', file=stream)
 
 
 def check(config, build_only):
@@ -39,7 +52,12 @@ def check(config, build_only):
     run(*native)
     if build_only:
         return []
-    run(*tests, '--test-dir', build)
+    report = build.resolve() / 'ctest.xml'
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    options = ['--output-junit', report] if summary else []
+    run(*tests, '--test-dir', build, *options)
+    if summary:
+        report_slowest_tests(report, summary)
     os.environ['MIXDEX_BUILD_DIR'] = str(build.resolve())
     run(sys.executable, '-m', 'pytest', '-q')
     record(name, build)
