@@ -36,19 +36,13 @@ jobs:
             [[ "$GITHUB_REF" == refs/heads/dev ]] || exit 1
             mode=warm
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            template=.github/pull_request_template.md
+            rules="$RUNNER_TEMP/base.ciignore"
             changes="$RUNNER_TEMP/changes.json"
-            # GitHub compares at most 300 files. A capped list cannot prove eligibility.
-            if gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" > "$changes" &&
-               jq -e --arg template "$template" '
-                 def allowed:
-                   . == "README.md" or . == $template or
-                   (startswith("docs/") and endswith(".md"));
-                 .files | type == "array" and length > 0 and length < 300 and
-                   all(.[]; (.filename | allowed) and
-                     (.status == "added" or .status == "modified" or .status == "removed" or
-                      (.status == "renamed" and (.previous_filename | allowed))))
-               ' "$changes" >/dev/null; then
+            if gh api -H 'Accept: application/vnd.github.raw+json' \
+                 "repos/$GITHUB_REPOSITORY/contents/.ciignore?ref=$BASE" > "$rules" &&
+               gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" > "$changes" &&
+               python3 -m pip install --quiet --disable-pip-version-check pathspec==1.0.4 &&
+               python3 .github/scripts/ci_ignore.py "$rules" "$changes"; then
               mode=docs
             fi
           fi

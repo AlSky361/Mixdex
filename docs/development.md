@@ -49,10 +49,14 @@ OS and architecture used to build them.
 ## Pull request checks
 
 Open pull requests against `dev` and require the `CI required` status.
-Changes confined to `README.md`, `docs/**/*.md` and
-`.github/pull_request_template.md` skip builds and tests automatically.
-The planner checks both paths of a rename. An unavailable or capped file
-comparison triggers full CI. No labels or commit directives are required.
+A pull request skips builds and tests only when every changed path matches
+[.ciignore](../.ciignore) from the base commit. Use repository-relative
+gitignore patterns, one per line. A leading `/` anchors a rule at the root,
+`**` spans directories and `!` restores checks for an exception.
+Both paths of a rename must match. Changes to `.ciignore`, `.github/scripts/`
+or `.github/workflows/` always require full CI. Missing rules, failed matching
+or a comparison with zero or at least 300 files also trigger full CI.
+No labels or commit directives are required.
 
 Full CI runs one build job per operating system with OpenMP enabled.
 Linux uses GCC, macOS uses Apple Clang and Windows uses MSVC. Each job
