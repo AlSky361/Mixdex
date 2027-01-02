@@ -36,19 +36,13 @@ jobs:
             [[ "$GITHUB_REF" == refs/heads/dev ]] || exit 1
             mode=warm
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            template=.github/pull_request_template.md
+            rules="$RUNNER_TEMP/base.ciignore"
             changes="$RUNNER_TEMP/changes.json"
-            # GitHub compares at most 300 files. A capped list cannot prove eligibility.
-            if gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" > "$changes" &&
-               jq -e --arg template "$template" '
-                 def allowed:
-                   . == "README.md" or . == $template or
-                   (startswith("docs/") and endswith(".md"));
-                 .files | type == "array" and length > 0 and length < 300 and
-                   all(.[]; (.filename | allowed) and
-                     (.status == "added" or .status == "modified" or .status == "removed" or
-                      (.status == "renamed" and (.previous_filename | allowed))))
-               ' "$changes" >/dev/null; then
+            if gh api -H 'Accept: application/vnd.github.raw+json' \
+                 "repos/$GITHUB_REPOSITORY/contents/.ciignore?ref=$BASE" > "$rules" &&
+               gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" > "$changes" &&
+               python3 -m pip install --quiet --disable-pip-version-check pathspec==1.0.4 &&
+               python3 .github/scripts/ci_ignore.py "$rules" "$changes"; then
               mode=docs
             fi
           fi
@@ -56,9 +50,6 @@ jobs:
           echo "CI mode: $mode" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$mode" != docs ]]; then
             matrix=$(python3 tests/reproducibility.py --matrix)
-            if [[ "$mode" == warm ]]; then
-              matrix=$(jq -c '.include |= map(select(.tool != "windows-msvc"))' <<< "$matrix")
-            fi
             echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           fi
 
@@ -74,6 +65,7 @@ jobs:
       run:
         shell: bash
     env:
+      CACHE_TOOL: ${{ matrix.tool == 'windows-msvc' && 'sccache' || 'ccache' }}
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
       OMP_WAIT_POLICY: PASSIVE
@@ -119,9 +111,26 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/mixdex-ccache
-          key: cxx-v1-${{ runner.arch }}-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/bindings/**', 'tests/cpp/**', 'tests/install/**', 'pyproject.toml') }}
+          key: cxx-v2-${{ runner.arch }}-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/bindings/**', 'tests/cpp/**', 'tests/install/**', 'pyproject.toml') }}
           restore-keys: |
-            cxx-v1-${{ runner.arch }}-${{ matrix.name }}-
+            cxx-v2-${{ runner.arch }}-${{ matrix.name }}-
+      - name: Select MSVC x64
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install sccache
+        if: runner.os == 'Windows'
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Configure MSVC compiler cache
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
+          "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "CC=cl" >> $env:GITHUB_ENV
+          "CXX=cl" >> $env:GITHUB_ENV
       - name: Locate MSVC OpenMP runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -133,31 +142,50 @@ jobs:
           if (!$dll) { throw 'MSVC x64 OpenMP runtime not found' }
           $dll.DirectoryName >> $env:GITHUB_PATH
           "MIXDEX_OMP_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
-      - name: Reset compiler counters
+      - name: Report Actions cache key and reset compiler counters
         if: runner.os != 'Windows'
-        run: ccache --zero-stats
+        env:
+          EXACT: ${{ steps.objects.outputs.cache-hit }}
+        run: |
+          echo "Exact Actions cache key: ${EXACT:-miss}" >> "$GITHUB_STEP_SUMMARY"
+          ccache --zero-stats
+      - name: Install build dependencies
+        if: needs.configurations.outputs.mode == 'full' || steps.objects.outputs.cache-hit != 'true'
+        run: python -m pip install -r requirements-test.txt cmake build "scikit-build-core>=0.11" ninja
       - name: Populate dev cache
         if: needs.configurations.outputs.mode == 'warm' && steps.objects.outputs.cache-hit != 'true'
+        shell: pwsh
         env:
           CONFIG: ${{ matrix.name }}
-        run: |
-          python -m pip install 'pybind11>=3.0' cmake
-          python tests/ci.py --build-only "$CONFIG"
-      - name: Python dependencies
-        if: needs.configurations.outputs.mode == 'full'
-        run: pip install -r requirements-test.txt cmake build
+        run: python tests/ci.py --build-only "$env:CONFIG"
       - name: Build, test and compare native results
         if: needs.configurations.outputs.mode == 'full'
+        shell: pwsh
         env:
           CONFIG: ${{ matrix.name }}
-        run: python tests/ci.py "$CONFIG"
-      - name: Build and test the serial wheel from the source archive
-        if: needs.configurations.outputs.mode == 'full'
+        run: python tests/ci.py "$env:CONFIG"
+      - name: Report native cache statistics and reset counters
+        if: needs.configurations.outputs.mode == 'full' || steps.objects.outputs.cache-hit != 'true'
+        run: |
+          {
+            echo "### Native — $CACHE_TOOL"
+            echo '```'
+            "$CACHE_TOOL" --show-stats
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          "$CACHE_TOOL" --zero-stats
+      - name: Build the serial wheel from the source archive
+        id: wheel
+        if: needs.configurations.outputs.mode == 'full' || steps.objects.outputs.cache-hit != 'true'
+        shell: pwsh
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "4"
+        run: python .github/scripts/build_wheel.py
+      - name: Test the installed serial wheel
+        if: needs.configurations.outputs.mode == 'full'
+        env:
           SNAPSHOT: build/ci/${{ matrix.name }}/snapshots/${{ matrix.tool }}-serial-1.jsonl
         run: |
-          python -m build
           python -m pip install --no-deps --target installed-python dist/*.whl
           PYTHONPATH="$PWD/installed-python" python tests/install/wheel_smoke.py
           MIXDEX_BUILD_DIR=installed-python python -m pytest -q
@@ -170,17 +198,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-      - name: Report compiler cache statistics
-        if: always() && runner.os != 'Windows' && steps.objects.outcome == 'success'
-        env:
-          CONFIG: ${{ matrix.name }}
-          EXACT: ${{ steps.objects.outputs.cache-hit }}
+      - name: Report wheel cache statistics
+        if: always() && steps.wheel.outcome == 'success'
         run: |
           {
-            echo "### ccache — $CONFIG"
-            echo "Exact Actions cache key: ${EXACT:-miss}"
+            echo "### Wheel — $CACHE_TOOL"
             echo '```'
-            ccache --show-stats
+            "$CACHE_TOOL" --show-stats
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 

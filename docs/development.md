@@ -49,10 +49,14 @@ OS and architecture used to build them.
 ## Pull request checks
 
 Open pull requests against `dev` and require the `CI required` status.
-Changes confined to `README.md`, `docs/**/*.md` and
-`.github/pull_request_template.md` skip builds and tests automatically.
-The planner checks both paths of a rename. An unavailable or capped file
-comparison triggers full CI. No labels or commit directives are required.
+A pull request skips builds and tests only when every changed path matches
+[.ciignore](../.ciignore) from the base commit. Use repository-relative
+gitignore patterns, one per line. A leading `/` anchors a rule at the root,
+`**` spans directories and `!` restores checks for an exception.
+Both paths of a rename must match. Changes to `.ciignore`, `.github/scripts/`
+or `.github/workflows/` always require full CI. Missing rules, failed matching
+or a comparison with zero or at least 300 files also trigger full CI.
+No labels or commit directives are required.
 
 Full CI runs one build job per operating system with OpenMP enabled.
 Linux uses GCC, macOS uses Apple Clang and Windows uses MSVC. Each job
@@ -66,9 +70,24 @@ and UBSan, and runs OpenMP CTest under ThreadSanitizer with Archer.
 The line coverage summary measures the serial C++ tests for `src/` and
 `include/`. It excludes the Python tests and sets no minimum percentage.
 
+CI uses Ninja with ccache on Linux and macOS and sccache with the GitHub
+Actions backend on Windows. The job summary separates native and wheel
+statistics. An exact archive key match does not guarantee compiler hits.
+Each platform reports its five slowest native C++ tests from CTest's JUnit
+output. These times help diagnose slow CI runs. They have no performance
+threshold. Run the [search benchmarks](#search-benchmarks) locally to compare
+implementations or builds.
+
+The wheel step extracts a fresh source archive under `build/wheel-source`
+so source paths stay stable between runs. It uses the job's build dependencies
+with `--no-isolation` and keeps dependency checks enabled. Use `python -m build`
+for a fully isolated release build.
+
 To seed shared compiler caches, manually run `ci` on `dev` with
-`warm_cache` enabled. This only compiles on cache misses for Linux and
-macOS and reports `Cache ready`. Normal pull requests require `CI required`.
+`warm_cache` enabled. This builds native targets and serial wheels without
+tests on all three platforms. Linux and macOS skip compilation on exact
+archive hits. Windows checks cached objects individually. The warm run
+reports `Cache ready`. Pull requests require `CI required`.
 
 After installing the dependencies above, run a configuration from the repository root:
 

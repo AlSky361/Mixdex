@@ -1,0 +1,6 @@
+# Documentation
+/README.md
+/docs/**/*.md
+
+# Pull request template
+/.github/pull_request_template.md
